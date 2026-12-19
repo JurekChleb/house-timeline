@@ -1,8 +1,18 @@
 {
   "domain": "house_timeline",
   "name": "House Timeline",
-  "codeowners": ["@JurekChleb"],
+  "after_dependencies": [
+    "recorder"
+  ],
+  "codeowners": [
+    "@JurekChleb"
+  ],
   "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/JurekChleb/hass-schedule-view",
   "integration_type": "service",
   "iot_class": "calculated",

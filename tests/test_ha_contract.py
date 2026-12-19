@@ -4,13 +4,13 @@ Nie testują naszego kodu. Gdy któryś padnie po zmianie wersji HA, zmieniło s
 założenie projektu, a nie integracja.
 """
 
-import asyncio
 from datetime import datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from helpers import of_entity, on_event, setup_home, spin, turn_on
 from homeassistant.auth.models import User
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.components.recorder.db_schema import (
@@ -20,7 +20,7 @@ from homeassistant.components.recorder.db_schema import (
     States,
     StatesMeta,
 )
-from homeassistant.core import Context, Event, HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.recorder import session_scope
@@ -32,55 +32,6 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from sqlalchemy import select
 
 WARSAW = ZoneInfo("Europe/Warsaw")
-
-
-def turn_on(entity_id: str) -> dict[str, Any]:
-    return {"action": "input_boolean.turn_on", "target": {"entity_id": entity_id}}
-
-
-def on_event(event_type: str) -> list[dict[str, Any]]:
-    return [{"trigger": "event", "event_type": event_type}]
-
-
-async def spin() -> None:
-    """Przepuść pętlę zdarzeń.
-
-    async_block_till_done czekałoby na automatyzację stojącą na delay lub wait.
-    """
-    for _ in range(50):
-        await asyncio.sleep(0)
-
-
-async def setup_home(
-    hass: HomeAssistant, automations: list[dict[str, Any]]
-) -> list[Event]:
-    """Uruchom automatyzacje i zwróć listę, do której trafiają zdarzenia."""
-    for domain, config in (
-        ("homeassistant", {}),
-        ("input_boolean", {"a": None, "b": None, "c": None}),
-        ("timer", {"t": {"duration": "00:00:05"}}),
-        ("automation", automations),
-    ):
-        assert await async_setup_component(hass, domain, {domain: config})
-    await hass.async_block_till_done()
-
-    events: list[Event] = []
-
-    @callback
-    def record(event: Event) -> None:
-        events.append(event)
-
-    for event_type in ("automation_triggered", "state_changed", "timer.finished"):
-        hass.bus.async_listen(event_type, record)
-    return events
-
-
-def of_entity(events: list[Event], event_type: str, entity_id: str) -> list[Event]:
-    return [
-        event
-        for event in events
-        if event.event_type == event_type and event.data["entity_id"] == entity_id
-    ]
 
 
 async def test_context_survives_delay_and_wait(
@@ -308,8 +259,6 @@ async def test_websocket_access_without_admin(
             }
         ],
     )
-    # Logbook potrzebuje frontendu tylko do panelu, a pakiet testowy go nie ma.
-    hass.config.components.add("frontend")
     assert await async_setup_component(hass, "logbook", {})
     start = dt_util.utcnow() - timedelta(minutes=1)
     hass.bus.async_fire("go")

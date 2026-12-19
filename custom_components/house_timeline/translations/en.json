@@ -6,5 +6,16 @@
         "description": "Adds a timeline of what happened at home and what is planned. All data stays in Home Assistant."
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Timeline settings",
+        "description": "State changes from the selected domains appear on the timeline as effects. More domains mean more entries.",
+        "data": {
+          "domains": "Tracked domains"
+        }
+      }
+    }
   }
 }

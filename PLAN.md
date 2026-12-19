@@ -1,6 +1,6 @@
 # House Timeline – plan wdrożenia
 
-Stan na 2026-12-19. Etap 0 wykonany, kolejne przed nami.
+Stan na 2026-12-19. Etap 0 wykonany. Etap 1 napisany i sprawdzony na danych przykładowych, czeka na odbiór na danych właściciela.
 
 **Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
 „🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
@@ -93,8 +93,8 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
   zmianie konfiguracji HA (strefa, położenie) i co 15 minut. Zmiany z krótkiego okresu łączymy w jedno przeliczenie.
   Cykl 15 minut jest konieczny: edycja przyszłego bloku `schedule.*` może nie zmienić stanu encji, a przeładowanie skryptów
   nie wysyła zdarzenia **[F]**.
-- **Historia** czyta recorder wyłącznie na żądanie, dla jednego dnia i encji z białej listy. Zapytanie korzysta z indeksów
-  po czasie i obejmuje dodatkową godzinę wstecz, żeby znaleźć przyczyny sprzed północy.
+- **Historia** czyta recorder wyłącznie na żądanie, dla jednego dnia i encji z białej listy. Zapytania korzystają z indeksów
+  (encja + czas, typ zdarzenia + czas). Początek przebiegu i jego przyczynę sprzed północy znajdujemy po `context_id`, bez poszerzania okna.
 - **Pominięcia:** co 60 s odczyt traces z pamięci (bez dysku i bazy). Nowe pominięcia tej samej automatyzacji z tym samym powodem
   łączymy w jedno zdarzenie z licznikiem. Przy 5 traces licznik jest dolnym ograniczeniem i karta pokazuje wtedy „co najmniej 5”.
 - **Migawka:** tuż po północy prognoza bieżącego dnia trafia do `helpers.storage.Store` i jest trzymana 14 dni. Bez niej porównanie
@@ -111,10 +111,10 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
 | `name` | str | nazwa przyjazna |
 | `status` | enum | `executed`, `skipped`, `planned`, `conditional` |
 | `conflict` | lista `id` | z czym koliduje, pusta = brak |
-| `cause` | obiekt | `kind`: `user` / `automation` / `time` / `sun` / `state` / `unknown`, oraz `entity_id`, `event_id` rodzica |
+| `cause` | obiekt | `kind`: `user` / `automation` / `time` / `sun` / `state` / `unknown`, oraz `entity_id`, `event_id` rodzica i `description` (opis wyzwalacza z HA) |
 | `effects` | lista | `{entity_id, state, at, link}`, gdzie `link` = `certain` / `probable` |
 | `reason` | obiekt / brak | powód pominięcia albo lista niepewnych warunków |
-| `repeat` | obiekt / brak | `{count, every_s}` dla zwiniętych powtórzeń |
+| `repeat` | obiekt / brak | `{count}` dla zwiniętych powtórzeń, w prognozie także `every_s` |
 
 **Dlaczego konflikt nie jest statusem (K5):** konflikt może dotyczyć zdarzenia zaplanowanego i warunkowego. Jako status zasłoniłby
 informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
@@ -126,7 +126,8 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
 2. **Ręczne** = context lub jego przodek ma `user_id`, a po drodze nie ma automatyzacji. **Nieznane** = brak rodzica, użytkownika
    i automatyzacji (np. przycisk na urządzeniu, zmiana z Homey). Nie nazywamy tego ręcznym, bo tego nie wiemy.
 3. **Powiązanie prawdopodobne:** zmiana encji bez przyczyny, będącej celem akcji danej automatyzacji, w ciągu 60 s od akcji.
-   Karta oznacza je innym stylem. Próg 60 s jest **[Z]** i zostanie dostrojony na Twoich danych w etapie 1.
+   Karta oznacza je innym stylem. Próg 60 s jest **[Z]**. Reguła wchodzi w etapie 2, bo wymaga listy celów akcji, którą buduje prognoza.
+   W historii zwijamy tylko serie co najmniej 3 uruchomień, które niczego nie zmieniły.
 4. Filtr szumu: domeny `light, switch, cover, climate, fan, lock, media_player, vacuum, valve, humidifier, input_*, timer,
    alarm_control_panel, scene`, do zmiany w ustawieniach. Encje wykluczone z recordera nie pojawią się wcale.
 
@@ -208,15 +209,19 @@ Nie obejmuje Twoich przeglądów ani obserwacji na żywym HA, a to one wyznaczą
 - **Wynik:** dodanie i usunięcie sprawdzone na uruchomionym HA 2026.12.2, testy i hassfest przechodzą lokalnie. CI na GitHubie i walidacja
   HACS uruchomią się dopiero po pierwszym pushu.
 
-### Etap 1 – MVP: przeszłość na osi (ok. 20 min)
+### Etap 1 – MVP: przeszłość na osi (napisany 2026-12-19, odbiór na danych właściciela otwarty)
 - **Zależności:** etap 0.
 - **Kroki:** `history.py`, komenda `house_timeline/day`, karta z osią dnia, linią „teraz” i nawigacją po dniach.
 - **Odbiór:** dla 3 wybranych dni każde uruchomienie automatyzacji z logbooka ma wpis z przyczyną i listą zmienionych encji.
   Porównanie robi test, nie oko. Widok działa na koncie bez admina. Czas odpowiedzi zmierzony na Twojej bazie i zapisany.
+- **Wynik na danych przykładowych** (HA 2026.12.2, 4 automatyzacje, skrypt, timer, konto bez admina): 73 wpisy z poprawnymi przyczynami,
+  odpowiedź API w 4 ms, karta sprawdzona na zrzutach w szerokości iPada i iPhone'a, w motywie jasnym i ciemnym. Test porównuje oś z logbookiem.
+- **Zostało do odbioru:** to samo porównanie i pomiar czasu na Twoim HA. Pola `conflict`, `reason` i `link` z pkt 2.3 dojdą w etapach, które je wypełniają.
+- **Ustawienia:** lista obserwowanych domen jest w opcjach integracji.
 
 ### Etap 2 – prognoza czasu i słońca (ok. 20 min)
 - **Zależności:** etap 0, karta z etapu 1.
-- **Kroki:** `sources.py`, `forecast.py` dla `time`, `time_pattern`, `sun.*`, warunki z pkt 3.2, rozwijanie celów, encja kalendarza, migawka dnia.
+- **Kroki:** `sources.py`, `forecast.py` dla `time`, `time_pattern`, `sun.*`, warunki z pkt 3.2, rozwijanie celów, powiązania prawdopodobne w historii (pkt 2.4), encja kalendarza, migawka dnia.
 - **Odbiór:** po **7 dniach** pracy na żywym HA każde wystąpienie `time` i `sun` z migawki ma uruchomienie (±60 s) albo
   pominięcie ze znanym powodem. Żadne zdarzenie z nieznanym warunkiem nie ma statusu `planned`.
 
@@ -259,7 +264,8 @@ Etapy 1 i 2 można prowadzić równolegle w osobnych gałęziach, jeśli najpier
 6. **Karta:** ręcznie na iPadzie i iPhonie, motyw jasny i ciemny.
 
 **Ograniczenie:** pakiet testowy jest dziś na HA 2026.10.4, a wydanie HA to 2026.12.2. Do czasu jego aktualizacji wersję 2026.12
-sprawdzamy na instancji testowej, nie w CI.
+sprawdzamy na instancji testowej, nie w CI. Testy potrzebują też pakietu `home-assistant-frontend` w wersji z manifestu frontendu tego HA;
+przy podnoszeniu wersji pakietu testowego trzeba podnieść obie.
 
 ## 6. Ryzyka i punkty kruche
 

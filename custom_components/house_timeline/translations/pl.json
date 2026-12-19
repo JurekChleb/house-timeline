@@ -6,5 +6,16 @@
         "description": "Dodaje oś czasu: co działo się w domu i co jest zaplanowane. Wszystkie dane zostają w Home Assistancie."
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Ustawienia osi czasu",
+        "description": "Zmiany stanu z zaznaczonych domen trafiają na oś jako skutki. Im więcej domen, tym więcej wpisów.",
+        "data": {
+          "domains": "Obserwowane domeny"
+        }
+      }
+    }
   }
 }

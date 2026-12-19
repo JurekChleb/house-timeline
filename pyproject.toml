@@ -8,6 +8,8 @@ dependencies = []
 # Wersja pakietu testowego wyznacza wersję Home Assistanta w testach.
 dev = [
   "pytest-homeassistant-custom-component==0.13.375",
+  # Integracja zależy od frontendu HA; wersja z manifestu frontendu w HA z testów.
+  "home-assistant-frontend==20260930.5",
   "ruff>=0.6",
 ]
 
