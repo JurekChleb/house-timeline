@@ -1,0 +1,353 @@
+# House Timeline – plan wdrożenia
+
+Stan na 2026-12-19. Plan, bez kodu produkcyjnego.
+
+**Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
+„🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
+przez `pytest-homeassistant-custom-component` (0.13.375). Scenariusze są w załączniku A.
+Oznaczenia: **[F]** fakt ze źródłem, **[W]** wniosek, **[Z]** założenie niesprawdzone.
+
+## 0. Najważniejsze wnioski
+
+1. Architektura wyjściowa się broni: logika w backendzie, własne API, własna karta. Potrzebuje **pięciu korekt** (K1–K5).
+2. **K1. Historii nie da się oprzeć na logbooku.** API logbooka jest dostępne dla nie-admina, ale wiersze zmian stanu nie
+   zawierają własnego `context_id` ani `parent_id`. Publiczne API historii recordera gubi context całkowicie.
+   Integracja musi czytać tabele recordera bezpośrednio (tylko odczyt, jeden moduł).
+3. **K2. Pominięte uruchomienie nie wywołuje żadnego zdarzenia.** „Zapis w chwili zdarzenia” jest niemożliwy, trzeba cyklicznie
+   czytać traces z pamięci. Wykryte pominięcie wysyłamy jako zdarzenie HA, a recorder sam je zapisze i sam usunie po retencji.
+4. **K3. Łańcuch przez context jest niepełny.** `delay` i `wait_for_trigger` go nie zrywają, ale zrywają go timery i urządzenia
+   odpowiadające po ponad 5 s. Takie powiązania pokazujemy jako „prawdopodobne”, osobno od pewnych.
+5. **K4. API dla nie-admina musi filtrować treść.** HA celowo ukrywa dane wywołań akcji przed nie-adminem, bo mogą zawierać
+   np. kody alarmu. Nasze API zwraca tylko pola z białej listy.
+6. **K5. „Konflikt” to flaga, nie status**, a „plan vs wykonanie” wymaga codziennej migawki prognozy.
+
+## 1. Weryfikacja założeń
+
+| # | Założenie | Wynik | Źródło | Wpływ na projekt |
+|---|---|---|---|---|
+| 1a | Logbook przez websocket dostępny dla nie-admina | ✅ **[F]** 🧪 `logbook/get_events` i `logbook/event_stream` nie mają `require_admin`. Ma je tylko `logbook/get_action_calls`, z uzasadnieniem „action data can contain secrets like alarm codes”. | [websocket_api.py#L453-L464][lb-ws], [#L523-L536][lb-adm] | Dostęp potwierdzony, ale patrz 1c |
+| 1b | Traces niedostępne dla nie-admina | ✅ **[F]** 🧪 Wszystkie komendy `trace/*`, `automation/config` i `script/config` wymagają admina (test: `unauthorized`). | [trace/websocket_api.py#L82-L91][tr-ws], [automation/\_\_init\_\_.py#L212-L213][au-ws] | Traces czyta backend, nie karta |
+| 1c | Logbook/historia wystarczą do grupowania przez context | ❌ **[F]** 🧪 Wiersz zmiany stanu ma tylko `state`, `entity_id`, `when` i opis **jednego** poziomu przyczyny. Publiczne `recorder.history` zwraca stany z pustym contextem. Tabele `states`/`events` mają `context_id_bin`, `context_parent_id_bin`, `context_user_id_bin`. | [processor.py#L382-L391][lb-row], [recorder/models/state.py#L60][lazy], [db_schema.py#L448][dbs] | **K1** |
+| 2a | Da się legalnie odczytać konfigurację automatyzacji | ⚠️ **[F]** 🧪 Nie ma udokumentowanego API dla integracji. Jest atrybut `raw_config` encji, dostępny przez `hass.data["automation"].get_entity(...)`. Dla blueprintów zawiera konfigurację **po** podstawieniu wartości. Skrypty analogicznie (`hass.data["script"]`). | [entity.py#L302][raw], [config.py#L227-L231][bp] | Jeden punkt styku, w jednym module |
+| 2b | Stabilność między wersjami | ✅ **[F]** `raw_config` i klucz `"automation"` są obecne w każdej z 8 sprawdzonych wersji: 2024.1, 2025.1, 2026.1, 2026.6, 2026.8, 2026.9, 2026.11, 2026.12. Klasa encji zmieniła jednak plik (od 2026.11 `entity.py`), więc **nie importujemy klas, czytamy `hass.data`**. | porównanie tagów | Ryzyko średnie, opanowane |
+| 2c | Format `raw_config` jest jednolity | ❌ **[F]** 🧪 To tekst od użytkownika: `trigger`/`triggers`, `platform`/`trigger`, `"07:00"` jako string. Normalizują go `cv.TRIGGER_SCHEMA` i `async_validate_trigger_config`. | [helpers/trigger/\_\_init\_\_.py#L504][val] | Prognoza zawsze pracuje na konfiguracji znormalizowanej przez HA, bez własnego parsera wariantów |
+| 3 | Purpose-specific triggers: format i przewidywalność | ✅ **[F]** Domyślne od 2026.7. Format: `trigger: <domena>.<nazwa>`, `target:`, `options:`. Wyzwalacze ma 52 integracji, z czego przewidywalne w czasie są tylko `sun.*`, `schedule.*`, `calendar.*` i część `timer.*` (pkt 3). `sun.*` są w 2026.7, nie ma ich w 2026.6. | [ogłoszenie 2026.7][rel7], [sun/trigger.py][sun-tr], [schedule/trigger.py#L37-L40][sch-tr] | Nieznany typ = „nieprzewidywalny”. Nowy wyzwalacz HA nigdy nie da fałszywej pewności |
+| 4 | Co zwraca `schedule.get_schedule` | ✅ **[F]** 🧪 Tygodniowy wzorzec, nie daty: `{encja: {monday: [{from, to, data?}], …}}`, zawsze 7 kluczy. W Pythonie `from`/`to` to `datetime.time`, a koniec dnia to `23:59:59.999999`. Akcja nie wymaga admina. | [schedule/entity.py#L97-L99][sch-get], [services.py#L56-L61][sch-svc] | Publiczne API, używamy wprost. Daty rozwijamy sami |
+| 5 | Atrybuty scheduler-component (**poza zakresem**, decyzja D2) | ⚠️ **[F]** Atrybuty: `weekdays`, `timeslots`, `entities`, `actions`, `current_slot`, `next_slot`, `next_trigger`, `tags`. `actions` ma **tylko pierwszą akcję każdego slotu**. Brakuje warunków i dat początku/końca. Pełne dane daje wewnętrzne `coordinator.async_get_schedules()`. | [switch.py#L382-L435][sc-attr], [\_\_init\_\_.py#L283-L292][sc-get] (v3.3.9) | Brak, źródło usunięte z zakresu |
+| 5b | Scheduler a święta (**poza zakresem**, D2) | ⚠️ **[F]** Czujnik workday bierze pod uwagę tylko dla **dzisiejszej** daty. Dla kolejnych dni używa listy dni tygodnia. | [timer.py#L284-L320][sc-wd] | Święta w naszej prognozie i tak sprawdzamy przez `workday.check_date` dla każdej daty |
+| 6a | Liczba traces | ✅ **[F]** 🧪 Domyślnie **5 na automatyzację** (`stored_traces`). Od 2026.8 osobny kubełek ma „wyzwalacz sprawdzony, nie zadziałał”. Automatyzacja bez `id` **nie ma żadnych traces**. | [trace/const.py#L19][tr-const], [trace/util.py#L81-L100][tr-util] | Przy braku `id` nie wykryjemy pominięć. Karta to pokaże |
+| 6b | Retencja recordera | ✅ **[F]** `purge_keep_days` = **10 dni**, czyszczenie o 04:12. | [recorder/\_\_init\_\_.py#L131][rec], [dokumentacja][rec-doc] | Przeszłość sięga tyle, ile recorder |
+| 7a | Context przy `delay` / `wait_for_trigger` | ✅ **[F]** 🧪 Cały przebieg automatyzacji ma jeden context, także po `delay` i `wait_for_trigger`. Automatyzacja wywołana zmianą stanu dostaje `parent_id` = context przyczyny. Skrypt dziedziczy context wywołującego. | [entity.py#L488-L489][ctx], [script.py#L1544-L1553][wait] | Grupowanie: równe `context_id`, potem `parent_id` w górę |
+| 7b | `parent_id` wystarcza zawsze | ❌ **[F]** 🧪 `timer.finished` wychodzi z nowym, pustym contextem. **[F]** Encja zapomina context po 5 s, więc późniejsza zmiana stanu nie ma przyczyny. **[F]** Zdarzenie kończące `wait_for_trigger` nie jest zapisywane jako przyczyna. | [timer/entity.py#L316][timer], [helpers/entity.py#L88][five] | **K3** |
+| 8 | Powód pominięcia da się zapisać w chwili zdarzenia | ❌ **[F]** 🧪 Przy niespełnionych warunkach i przy „already running” HA nie wysyła `automation_triggered` ani żadnego sygnału. Ślad jest tylko w traces (`failed_conditions`, `failed_single`, `failed_max_runs`). | [entity.py#L545-L551][skip], [script.py#L2170-L2184][single] | **K2** |
+
+### Sprostowanie o Automations Overview Card
+
+Stan repozytorium z 2026-11-01 ([aef2fa5][card]). Część zarzutów jest już nieaktualna:
+
+| Twierdzenie | Stan |
+|---|---|
+| Prognoza tylko na jutro | ✅ nadal (wczoraj / dziś / jutro) |
+| Tylko time / sun / time_pattern | ❌ nieaktualne: obsługuje też `schedule`, `timer.finished`, `sun.dusk`, próg wysokości słońca i warunki AND/OR/NOT |
+| Tylko `automation.*`, wymaga admina, logika w karcie | ✅ nadal (jeden plik JS, 237 KB) |
+| Brak widoku per urządzenie i konfliktów | ✅ README ich nie wymienia |
+
+**[W]** Własna integracja nadal ma sens. Horyzont 7–14 dni można by dorobić w tamtej karcie, ale dostępu bez admina i pełnego
+łańcucha przyczyn z poziomu przeglądarki uzyskać się nie da. Z ich README bierzemy pomysły na przypadki brzegowe, nie kod.
+
+## 2. Architektura docelowa
+
+### 2.1 Komponenty
+
+Jedno repozytorium i jedna instalacja HACS. Kartę serwuje integracja, więc nie ma drugiego repozytorium.
+
+```
+custom_components/house_timeline/
+  __init__.py      start, koordynator (odświeżanie prognozy), rejestracja karty
+  config_flow.py   ustawienia w UI
+  sources.py       JEDYNE miejsce czytania wnętrza HA: konfiguracje, traces
+  forecast.py      silnik prognozy: czyste funkcje, bez hass
+  history.py       zapytania do recordera i składanie łańcuchów
+  calendar.py      encja calendar.house_timeline
+  websocket.py     jedna komenda API dla karty
+  brand/, translations/ (pl, en), manifest.json
+  www/house-timeline-card.js
+```
+
+Rozdział `sources.py` / `forecast.py` nie jest warstwą na zapas. Dzięki niemu silnik testuje się bez uruchamiania HA,
+a po aktualizacji HA psuje się najwyżej jeden plik.
+
+### 2.2 Przepływ danych
+
+```
+raw_config, schedule.get_schedule, kalendarze, timery, workday
+      └─ sources.py ─ forecast.py ─ koordynator (pamięć) ─┬─ calendar.house_timeline
+                                          │               │
+                                  migawka dnia (Store)    ├─ websocket house_timeline/day ─ karta
+                                                          │
+recorder (states, events) ─────────── history.py ─────────┘
+traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ recorder
+```
+
+- **Prognoza** jest przeliczana po: `automation_reloaded`, zmianie stanu encji użytej w wyzwalaczu lub warunku,
+  zmianie konfiguracji HA (strefa, położenie) i co 15 minut. Zmiany z krótkiego okresu łączymy w jedno przeliczenie.
+  Cykl 15 minut jest konieczny: edycja przyszłego bloku `schedule.*` może nie zmienić stanu encji, a przeładowanie skryptów
+  nie wysyła zdarzenia **[F]**.
+- **Historia** czyta recorder wyłącznie na żądanie, dla jednego dnia i encji z białej listy. Zapytanie korzysta z indeksów
+  po czasie i obejmuje dodatkową godzinę wstecz, żeby znaleźć przyczyny sprzed północy.
+- **Pominięcia:** co 60 s odczyt traces z pamięci (bez dysku i bazy). Nowe pominięcia tej samej automatyzacji z tym samym powodem
+  łączymy w jedno zdarzenie z licznikiem. Przy 5 traces licznik jest dolnym ograniczeniem i karta pokazuje wtedy „co najmniej 5”.
+- **Migawka:** tuż po północy prognoza bieżącego dnia trafia do `helpers.storage.Store` i jest trzymana 14 dni. Bez niej porównanie
+  „plan vs wykonanie” liczyłoby przeszłość z dzisiejszej konfiguracji i dawałoby fałszywe wyniki po każdej edycji.
+
+### 2.3 Model zdarzenia na osi
+
+| Pole | Typ | Opis |
+|---|---|---|
+| `id` | str | przeszłość: `context_id`, przyszłość: `źródło + indeks wyzwalacza + czas` |
+| `start` | datetime (UTC) | strefę nakłada karta |
+| `end` | datetime / brak | np. blok harmonogramu |
+| `source` | str | encja źródłowa: automatyzacja, skrypt, schedule, timer, kalendarz |
+| `name` | str | nazwa przyjazna |
+| `status` | enum | `executed`, `skipped`, `planned`, `conditional` |
+| `conflict` | lista `id` | z czym koliduje, pusta = brak |
+| `cause` | obiekt | `kind`: `user` / `automation` / `time` / `sun` / `state` / `unknown`, oraz `entity_id`, `event_id` rodzica |
+| `effects` | lista | `{entity_id, state, at, link}`, gdzie `link` = `certain` / `probable` |
+| `reason` | obiekt / brak | powód pominięcia albo lista niepewnych warunków |
+| `repeat` | obiekt / brak | `{count, every_s}` dla zwiniętych powtórzeń |
+
+**Dlaczego konflikt nie jest statusem (K5):** konflikt może dotyczyć zdarzenia zaplanowanego i warunkowego. Jako status zasłoniłby
+informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
+
+### 2.4 Reguły historii
+
+1. Grupa = wpisy o tym samym `context_id`. Głowa grupy to `automation_triggered`, `script_started` albo
+   działanie użytkownika. Grupy łączy `parent_id`.
+2. **Ręczne** = context lub jego przodek ma `user_id`, a po drodze nie ma automatyzacji. **Nieznane** = brak rodzica, użytkownika
+   i automatyzacji (np. przycisk na urządzeniu, zmiana z Homey). Nie nazywamy tego ręcznym, bo tego nie wiemy.
+3. **Powiązanie prawdopodobne:** zmiana encji bez przyczyny, będącej celem akcji danej automatyzacji, w ciągu 60 s od akcji.
+   Karta oznacza je innym stylem. Próg 60 s jest **[Z]** i zostanie dostrojony na Twoich danych w etapie 1.
+4. Filtr szumu: domeny `light, switch, cover, climate, fan, lock, media_player, vacuum, valve, humidifier, input_*, timer,
+   alarm_control_panel, scene`, do zmiany w ustawieniach. Encje wykluczone z recordera nie pojawią się wcale.
+
+### 2.5 Reguły prognozy
+
+1. Każde wystąpienie liczymy tymi samymi funkcjami co HA: `dt_util.find_next_time_expression_time` i `helpers.sun`.
+2. Kolejne wystąpienia szukamy, **przesuwając czas w UTC**. 🧪 Przesuwanie czasu lokalnego zapętla się przy jesiennej zmianie czasu.
+3. Warunki oceniamy trójwartościowo: prawda / fałsz / nieznane, z regułami AND, OR, NOT. Prawda → `planned`, nieznane → `conditional`,
+   fałsz → wystąpienie znika z prognozy.
+4. Wyłączona automatyzacja nie trafia do prognozy.
+5. Akcje: cele rozwija `helpers.target` (obszary, piętra, etykiety, wykluczenia). Stały `delay` przesuwa skutek. Po `wait_*` czas skutku
+   jest nieznany. Skutki w `choose` / `if` i z szablonów są warunkowe. Wywołania skryptów rozwijamy rekurencyjnie do 5 poziomów.
+6. Konflikt: dwa różne źródła nadają tej samej encji przeciwny stan w ciągu 10 minut (próg w ustawieniach).
+7. `time_pattern` i inne gęste serie zwijamy do jednego wpisu z `repeat`. Bez tego wzorzec co minutę dałby 20 160 wpisów na 14 dni.
+
+### 2.6 API i bezpieczeństwo (K4)
+
+- Jedna komenda `house_timeline/day {date}`. Zwraca zdarzenia dnia i przedziały włączenia per encja. Nie wymaga admina.
+- Odpowiedź nigdy nie zawiera: danych akcji, treści szablonów, zmiennych, surowej konfiguracji, nazw użytkowników.
+- Encje bez prawa odczytu dla danego użytkownika są usuwane z odpowiedzi.
+- W encji kalendarza zdarzenia warunkowe mają tytuł zaczynający się od „Warunkowo:”, bo natywna karta nie zna naszych statusów.
+  Serie gęstsze niż co godzinę nie trafiają do kalendarza. Własny kalendarz jest wykluczony ze źródeł prognozy.
+
+### 2.7 Karta
+
+- Jeden plik JS, zwykły `HTMLElement`, bez frameworka i bez kroku budowania. HA nie udostępnia Lit jako wspieranego API dla kart **[Z]**,
+  a dołączanie własnej kopii dla jednej karty nie jest potrzebne.
+- Rejestracja: `async_register_static_paths` i `frontend.add_extra_js_url`, czyli funkcja opisana w kodzie HA jako przeznaczona dla
+  integracji **[F]**. Adres zawiera wersję, żeby iPad nie trzymał starego pliku.
+- Układ pod iPada i iPhone'a: duża oś i czcionka, kolory z motywu HA (jasny/ciemny), przycisk „Instrukcja”, polski i angielski.
+- Dla dnia dzisiejszego karta odświeża się co 60 s i po powrocie do widoku.
+
+## 3. Macierz wyzwalaczy i warunków
+
+### 3.1 Wyzwalacze
+
+| Wyzwalacz | Klasa | Uwagi |
+|---|---|---|
+| `time` ze stałą godziną, także z `weekday` | przewidywalny | |
+| `time` z `input_datetime` | przewidywalny* | *przy obecnej wartości. Z datą: jednorazowy |
+| `time` z czujnikiem timestamp i `offset` | przewidywalny* | tylko najbliższe wystąpienie |
+| `time` z szablonem | nieprzewidywalny | w MVP nie renderujemy szablonów |
+| `time_pattern` | przewidywalny | zwijany do serii |
+| `sun` (wschód/zachód, `offset`) oraz `sun.sunrise`, `sunset`, `dawn`, `dusk`, `solar_noon`, `solar_midnight` | przewidywalny | |
+| `sun.golden_hour_*`, `sun.blue_hour_*` | przewidywalny | są w 2026.9, nie ma ich w 2026.8 |
+| `sun.elevation_crossed_threshold`, `sun.elevation_changed`, dzień/noc polarna | nieprzewidywalny | poza MVP, patrz rozszerzenia |
+| `schedule.block_started`, `block_ended`, `state` na `schedule.*` | przewidywalny | `for` przesuwa czas, ale zdarzenie staje się warunkowe |
+| `calendar` i `calendar.event_started/ended` z `offset` | przewidywalny* | *kalendarz może się zmienić, HA odczytuje go co 15 minut |
+| `timer.finished`, `timer.remaining_time_reached` | warunkowy | tylko gdy timer działa, jedno wystąpienie |
+| `state`, `numeric_state`, `template`, `event`, `mqtt`, `webhook`, `zone`, `device`, `tag`, `homeassistant` i pozostałe purpose-specific | nieprzewidywalny | lista „może zadziałać w każdej chwili”, bez miejsca na osi |
+
+### 3.2 Warunki
+
+| Warunek | Ocena dla przyszłej chwili |
+|---|---|
+| `time` (od/do, `weekday`) ze stałymi godzinami | pewna |
+| `time` z encją | pewna przy obecnej wartości encji |
+| `sun` i `sun.is_up`, `is_set`, `is_night` | pewna |
+| `schedule.is_on` / `is_off`, `state` na `schedule.*`, bez `for` | pewna |
+| `state` na czujniku workday | pewna, przez `workday.check_date` |
+| `state`, `numeric_state`, `template`, `zone`, `device`, `trigger`, cokolwiek z `for`, nieznane typy | nieznana → `conditional`. Obok podpowiedź „teraz spełniony / niespełniony” |
+| `and` / `or` / `not` | logika trójwartościowa z powyższych |
+
+### 3.3 Zmiana czasu w Europe/Warsaw
+
+🧪 Zachowanie HA, które prognoza ma odtworzyć: w marcu 2027 wyzwalacz `02:30` **nie odpala się** 28.03, a w październiku **odpala się
+dwa razy** 31.10 (najpierw +02:00, potem +01:00).
+
+## 4. Etapy wdrożenia
+
+Nakład to czas pracy Claude Code łącznie z testami. Podstawa: ok. 7 s pisania na 1000 tokenów plus przebiegi testów i poprawki.
+Nie obejmuje Twoich przeglądów ani obserwacji na żywym HA, a to one wyznaczą kalendarz.
+
+### Etap 0 – szkielet i zabezpieczenia (ok. 10 min)
+- **Zależności:** Twoje „działaj”.
+- **Kroki:** `git init`, `AGENTS.md`, `pyproject.toml` (uv, Python 3.14, ruff), manifest, config flow, CI (hassfest, HACS, testy).
+  Przeniesienie scenariuszy z załącznika A jako testów „czy HA nadal tak działa”.
+- **Odbiór:** integracja dodaje się i usuwa z UI na testowym HA, CI jest zielone.
+
+### Etap 1 – MVP: przeszłość na osi (ok. 20 min)
+- **Zależności:** etap 0.
+- **Kroki:** `history.py`, komenda `house_timeline/day`, karta z osią dnia, linią „teraz” i nawigacją po dniach.
+- **Odbiór:** dla 3 wybranych dni każde uruchomienie automatyzacji z logbooka ma wpis z przyczyną i listą zmienionych encji.
+  Porównanie robi test, nie oko. Widok działa na koncie bez admina. Czas odpowiedzi zmierzony na Twojej bazie i zapisany.
+
+### Etap 2 – prognoza czasu i słońca (ok. 20 min)
+- **Zależności:** etap 0, karta z etapu 1.
+- **Kroki:** `sources.py`, `forecast.py` dla `time`, `time_pattern`, `sun.*`, warunki z pkt 3.2, rozwijanie celów, encja kalendarza, migawka dnia.
+- **Odbiór:** po **7 dniach** pracy na żywym HA każde wystąpienie `time` i `sun` z migawki ma uruchomienie (±60 s) albo
+  pominięcie ze znanym powodem. Żadne zdarzenie z nieznanym warunkiem nie ma statusu `planned`.
+
+### Etap 3 – pominięcia i plan vs wykonanie (ok. 10 min)
+- **Zależności:** etapy 1 i 2.
+- **Kroki:** odczyt traces, zdarzenie `house_timeline_skipped`, dopasowanie migawki do faktów.
+- **Odbiór:** wywołane testowo niespełnienie warunku i „already running” pojawiają się na osi z powodem w ciągu 2 minut
+  i nadal tam są po restarcie HA.
+
+Warto wdrożyć go zaraz po etapie 2: pominięcia zbierają się tylko od chwili wdrożenia, wstecz się ich nie odtworzy.
+
+### Etap 4 – widok per urządzenie i konflikty (ok. 15 min)
+- **Zależności:** etapy 1 i 2.
+- **Kroki:** przedziały włączenia z historii i prognozy, przełącznik widoku, flaga konfliktu.
+- **Odbiór:** przedziały z przeszłości zgadzają się z natywną historią dla 5 wybranych encji. Przedział planowany bez znanego końca
+  jest otwarty, a nie zgadnięty. Dwie testowe automatyzacje o przeciwnym skutku dają konflikt.
+
+### Etap 5 – pozostałe źródła (ok. 15 min)
+- **Zależności:** etap 2.
+- **Kroki:** `schedule.*`, kalendarze, timery, workday dla przyszłych dat.
+- **Odbiór:** dla każdego źródła 7 dni zgodności jak w etapie 2. Święto wypadające w dzień roboczy jest prognozowane poprawnie.
+
+### Etap 6 – wydanie (ok. 5 min)
+- **Zależności:** wszystkie poprzednie, Twoja zgoda na push (publiczne repozytorium zaakceptowane, D5).
+- **Kroki:** README, „Instrukcja” w karcie, ikona, release na GitHubie.
+- **Odbiór:** czysta instalacja przez HACS jako custom repository działa na drugim HA.
+
+Etapy 1 i 2 można prowadzić równolegle w osobnych gałęziach, jeśli najpierw ustalimy model zdarzenia z pkt 2.3.
+
+## 5. Strategia testów
+
+1. **Jednostkowe, silnik prognozy:** czas zamrożony, strefa Europe/Warsaw, współrzędne stałe. Obowiązkowo: 28.03.2027 i 31.10.2027,
+   przełom roku, 29.02.2028, bloki do 24:00, okna przez północ, `offset` zmieniający dzień, logika trójwartościowa.
+2. **Test zgodności z HA:** te same wyzwalacze uruchamiamy w prawdziwym HA z przesuwanym zegarem na 7 dni i porównujemy listę
+   uruchomień z prognozą. To główny dowód pierwszego kryterium odbioru, bo nie opiera się na naszym rozumieniu reguł.
+3. **Testy styku z HA:** context, `raw_config`, traces, kolumny recordera, uprawnienia. Uruchamiane w CI na najstarszej i najnowszej
+   obsługiwanej wersji. Po nowej wersji HA to one pierwsze pokażą, co się zepsuło.
+4. **Bezpieczeństwo:** konto bez admina, automatyzacja z kodem alarmu w danych akcji, sprawdzenie, że kodu nie ma nigdzie w odpowiedzi.
+5. **Instancja testowa HA:** Docker z kopią Twojej konfiguracji automatyzacji, bez dostępu do prawdziwych urządzeń.
+6. **Karta:** ręcznie na iPadzie i iPhonie, motyw jasny i ciemny.
+
+**Ograniczenie:** pakiet testowy jest dziś na HA 2026.10.4, a wydanie HA to 2026.12.2. Do czasu jego aktualizacji wersję 2026.12
+sprawdzamy na instancji testowej, nie w CI.
+
+## 6. Ryzyka i punkty kruche
+
+| Punkt styku | Kruchość | Co może się stać | Ograniczenie |
+|---|---|---|---|
+| Tabele recordera (`db_schema`) | **wysoka** | zmiana schematu psuje historię | jeden moduł, tylko odczyt, test w CI. Przy błędzie karta pokazuje „historia niedostępna”, a prognoza działa dalej |
+| `hass.data["trace"]` | **wysoka** | struktura zmieniła się już w 2026.8 | obsługujemy tylko układ od 2026.8 (minimum to 2026.10), przy błędzie znikają tylko powody pominięć |
+| `hass.data["automation"]` i `raw_config` | średnia | zmiana nazwy zatrzymuje prognozę | niezmienne od co najmniej 2024.1, jeden moduł, zgłoszenie w „Naprawach” HA |
+| Nowe wyzwalacze w HA | niska | brak w prognozie | nieznany = nieprzewidywalny, nigdy fałszywa pewność |
+| `add_extra_js_url` | niska | karta się nie ładuje | ręczne dodanie zasobu, opis w README |
+
+Ryzyka funkcjonalne:
+1. **Urządzenia przez inne systemy (np. Homey, chmury)** mogą raportować stan bez contextu **[Z]**. Część zmian będzie „prawdopodobna” albo
+   „nieznana”. To ograniczenie HA. Skalę zmierzymy w etapie 1 na Twoich danych.
+2. **Czujniki, które migają,** mogą zalać oś pominięciami. Stąd łączenie w jeden wpis z licznikiem i domyślnie ukryte pominięcia automatyzacji
+   bez planu czasowego.
+3. **Restart HA** przerywa działające `delay`, więc plan może się nie wykonać mimo poprawnej prognozy. Porównanie pokaże „brak wykonania”.
+4. **Krótka retencja recordera** skraca przeszłość. Nie tworzymy własnej kopii bazy.
+
+## 7. Decyzje i otwarte pytania
+
+Decyzje z 2026-12-19:
+
+| # | Temat | Decyzja |
+|---|---|---|
+| D1 | Wersja HA | Działa u Ciebie 2026.12. Minimum integracji: 2026.10, żeby testy w CI mogły się uruchamiać (pkt 5) |
+| D2 | scheduler-component | Poza zakresem. To osobny dodatek z HACS, a nie wbudowane harmonogramy `schedule.*`, które **zostają** w zakresie |
+| D3 | Recorder | Zostaje obecna baza i retencja. Przeszłość sięga tak daleko, jak recorder |
+| D4 | Konto bez admina | Widzi nazwy i skutki wszystkich automatyzacji, bez danych akcji |
+| D5 | Repozytorium | Publiczne na GitHubie. Push dopiero po osobnej zgodzie |
+
+Otwarte, nie blokują etapu 0:
+
+1. Czy wszystkie automatyzacje mają `id`? Te z UI mają. Bez `id` nie poznamy powodów pominięć.
+2. Czy mogę dostać kopię konfiguracji automatyzacji do instancji testowej? Pliku `secrets.yaml` nie potrzebuję. Potrzebna od etapu 1.
+   Bez niej testuję na własnych przykładach, a zgodność z Twoim domem sprawdzamy dopiero na żywym HA.
+
+## 8. Poza zakresem – pomysły na później
+
+- Próg wysokości słońca w prognozie (`sun.elevation_crossed_threshold`).
+- Renderowanie szablonów w `time: at`.
+- Własny wpis w natywnym widoku Aktywność dla pominiętych uruchomień.
+- Błędy wykonania z traces jako osobne oznaczenie na osi.
+- Harmonogramy z scheduler-component, jeśli kiedyś się pojawią (ustalenia: pkt 1, wiersze 5 i 5b).
+- Wykluczone zgodnie ze zleceniem: edycja harmonogramów z karty, Homey, powiadomienia, LLM.
+
+## Załącznik A – scenariusze uruchomione na HA 2026.10.4
+
+| Scenariusz | Wynik |
+|---|---|
+| Akcja, `delay` 10 s, akcja, `wait_for_trigger`, akcja | wszystkie trzy zmiany stanu mają `context_id` automatyzacji |
+| Automatyzacja B wywołana zmianą stanu z A | `parent_id` B = `context_id` A, także po odczycie z bazy |
+| Timer uruchomiony przez automatyzację, potem `timer.finished` | nowy context, `parent_id` puste: łańcuch zerwany |
+| 7 wyzwoleń z niespełnionym warunkiem | 0 zdarzeń, 5 traces `failed_conditions` |
+| Drugie wyzwolenie w trybie `single` | 0 nowych zdarzeń, trace `failed_single` |
+| Automatyzacja bez `id` | brak traces |
+| Konto tylko do odczytu | `logbook/get_events` działa, `trace/list` i `automation/config` → `unauthorized` |
+| Własne zdarzenie wysłane na szynę HA | recorder zapisuje je z treścią i contextem |
+| `recorder.history` | context pusty |
+| `find_next_time_expression_time` dla 02:30 w dniach zmiany czasu | marzec: pominięte, październik: dwa razy. Krok w czasie lokalnym powtarza wynik bez końca, krok w UTC działa |
+| `raw_config` ze starą składnią | zwraca składnię użytkownika, konfiguracja po walidacji jest ujednolicona |
+
+Nie uruchomiono: utraty contextu po 5 s, zachowania scheduler-component i blueprintów. Te wiersze opierają się na lekturze kodu.
+
+[lb-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L453-L464
+[lb-adm]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L523-L536
+[lb-row]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/processor.py#L382-L391
+[lazy]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/models/state.py#L60
+[dbs]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/db_schema.py#L448
+[tr-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/trace/websocket_api.py#L82-L91
+[au-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/__init__.py#L212-L213
+[raw]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/entity.py#L302
+[bp]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/config.py#L227-L231
+[val]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/trigger/__init__.py#L504
+[rel7]: https://www.home-assistant.io/blog/2026/07/01/release-20267/
+[sun-tr]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/sun/trigger.py#L610
+[sch-tr]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/schedule/trigger.py#L37-L40
+[sch-get]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/schedule/entity.py#L97-L99
+[sch-svc]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/schedule/services.py#L56-L61
+[sc-attr]: https://github.com/nielsfaber/scheduler-component/blob/ea14e79b21994bbf778690c789bbb35757b2ecd3/custom_components/scheduler/switch.py#L382-L435
+[sc-get]: https://github.com/nielsfaber/scheduler-component/blob/ea14e79b21994bbf778690c789bbb35757b2ecd3/custom_components/scheduler/__init__.py#L283-L292
+[sc-wd]: https://github.com/nielsfaber/scheduler-component/blob/ea14e79b21994bbf778690c789bbb35757b2ecd3/custom_components/scheduler/timer.py#L284-L320
+[tr-const]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/trace/const.py#L19
+[tr-util]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/trace/util.py#L81-L100
+[rec]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/__init__.py#L131
+[rec-doc]: https://www.home-assistant.io/integrations/recorder/
+[ctx]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/entity.py#L488-L489
+[wait]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/script.py#L1544-L1553
+[timer]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/timer/entity.py#L316
+[five]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/entity.py#L88
+[skip]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/entity.py#L545-L551
+[single]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/script.py#L2170-L2184
+[card]: https://github.com/Lunaticasylum67/Automations-overview-card/tree/aef2fa54ef027ba52a2e18fb9e8cf6ef002dd517
