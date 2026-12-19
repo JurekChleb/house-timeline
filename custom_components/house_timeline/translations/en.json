@@ -1,0 +1,10 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "House Timeline",
+        "description": "Adds a timeline of what happened at home and what is planned. All data stays in Home Assistant."
+      }
+    }
+  }
+}

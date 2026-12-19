@@ -1,6 +1,6 @@
 # House Timeline – plan wdrożenia
 
-Stan na 2026-12-19. Plan, bez kodu produkcyjnego.
+Stan na 2026-12-19. Etap 0 wykonany, kolejne przed nami.
 
 **Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
 „🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
@@ -200,11 +200,13 @@ dwa razy** 31.10 (najpierw +02:00, potem +01:00).
 Nakład to czas pracy Claude Code łącznie z testami. Podstawa: ok. 7 s pisania na 1000 tokenów plus przebiegi testów i poprawki.
 Nie obejmuje Twoich przeglądów ani obserwacji na żywym HA, a to one wyznaczą kalendarz.
 
-### Etap 0 – szkielet i zabezpieczenia (ok. 10 min)
+### Etap 0 – szkielet i zabezpieczenia (wykonany 2026-12-19)
 - **Zależności:** Twoje „działaj”.
 - **Kroki:** `git init`, `AGENTS.md`, `pyproject.toml` (uv, Python 3.14, ruff), manifest, config flow, CI (hassfest, HACS, testy).
   Przeniesienie scenariuszy z załącznika A jako testów „czy HA nadal tak działa”.
 - **Odbiór:** integracja dodaje się i usuwa z UI na testowym HA, CI jest zielone.
+- **Wynik:** dodanie i usunięcie sprawdzone na uruchomionym HA 2026.12.2, testy i hassfest przechodzą lokalnie. CI na GitHubie i walidacja
+  HACS uruchomią się dopiero po pierwszym pushu.
 
 ### Etap 1 – MVP: przeszłość na osi (ok. 20 min)
 - **Zależności:** etap 0.
@@ -320,7 +322,9 @@ Otwarte, nie blokują etapu 0:
 | `find_next_time_expression_time` dla 02:30 w dniach zmiany czasu | marzec: pominięte, październik: dwa razy. Krok w czasie lokalnym powtarza wynik bez końca, krok w UTC działa |
 | `raw_config` ze starą składnią | zwraca składnię użytkownika, konfiguracja po walidacji jest ujednolicona |
 
-Nie uruchomiono: utraty contextu po 5 s, zachowania scheduler-component i blueprintów. Te wiersze opierają się na lekturze kodu.
+Od etapu 0 scenariusze pilnuje `tests/test_ha_contract.py`, dodatkowo także utraty contextu po 5 s.
+
+Nie uruchomiono: zachowania scheduler-component i blueprintów. Te wiersze opierają się na lekturze kodu.
 
 [lb-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L453-L464
 [lb-adm]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L523-L536

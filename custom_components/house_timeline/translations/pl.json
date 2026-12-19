@@ -1,0 +1,10 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "House Timeline",
+        "description": "Dodaje oś czasu: co działo się w domu i co jest zaplanowane. Wszystkie dane zostają w Home Assistancie."
+      }
+    }
+  }
+}
