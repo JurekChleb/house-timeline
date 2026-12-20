@@ -138,6 +138,8 @@ class Plan:
     triggers: tuple[Trigger, ...]
     condition: Condition
     targets: tuple[Target, ...]
+    # Ma wyzwalacz, którego nie da się przewidzieć: może zadziałać w każdej chwili.
+    anytime: bool = False
 
 
 def horizon(now: datetime) -> datetime:

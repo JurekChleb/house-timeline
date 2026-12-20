@@ -18,6 +18,7 @@ from homeassistant.components.recorder.db_schema import (
     States,
     StatesMeta,
 )
+from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, split_entity_id
 from homeassistant.helpers.recorder import session_scope
@@ -376,6 +377,24 @@ def build_events(
     events = [*_link_probable(events, targets), *skipped]
     events.sort(key=lambda event: event["start"])
     return _collapse(events)
+
+
+def read_states(
+    hass: HomeAssistant, start: datetime, end: datetime, entity_ids: Collection[str]
+) -> dict[str, list[tuple[datetime, str]]]:
+    """Zwróć stany encji w [start, end) jako pary (od kiedy, stan).
+
+    Pierwsza para to stan z chwili `start`. To ta sama funkcja recordera,
+    z której korzysta natywna historia HA, więc wynik jest z nią zgodny.
+    Blokuje na bazie danych: wywoływać w wątku recordera.
+    """
+    found = get_significant_states(
+        hass, start, end, list(entity_ids), no_attributes=True
+    )
+    return {
+        entity_id: [(state.last_changed, state.state) for state in states]
+        for entity_id, states in found.items()
+    }
 
 
 def _link_probable(

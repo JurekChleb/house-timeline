@@ -17,6 +17,10 @@ HORIZON_DAYS = 14
 # Tyle dni trzymamy migawki prognozy do porównania planu z wykonaniem.
 SNAPSHOT_DAYS = 14
 
+CONF_CONFLICT_MINUTES = "conflict_minutes"
+# Dwa źródła, które w takim odstępie nadają encji przeciwny stan, to konflikt.
+DEFAULT_CONFLICT_MINUTES = 10
+
 CONF_DOMAINS = "domains"
 # Domeny, których zmiany stanu trafiają na oś. Reszta to szum (czujniki, liczniki).
 DEFAULT_DOMAINS = [

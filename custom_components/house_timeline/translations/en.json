@@ -13,7 +13,11 @@
         "title": "Timeline settings",
         "description": "State changes from the selected domains appear on the timeline as effects. More domains mean more entries.",
         "data": {
-          "domains": "Tracked domains"
+          "domains": "Tracked domains",
+          "conflict_minutes": "Conflict: gap in minutes"
+        },
+        "data_description": {
+          "conflict_minutes": "Two automations that give a device opposite states within this gap are marked as a conflict."
         }
       }
     }

@@ -57,6 +57,13 @@ class Reason(TypedDict):
     skip: NotRequired[Literal["conditions", "running"]]
 
 
+class Conflict(TypedDict):
+    """Zdarzenie, które nadaje tej samej encji przeciwny stan."""
+
+    id: str
+    entity_id: str
+
+
 class TimelineEvent(TypedDict):
     """Zdarzenie na osi."""
 
@@ -70,6 +77,29 @@ class TimelineEvent(TypedDict):
     effects: list[Effect]
     repeat: Repeat | None
     reason: Reason | None
+    conflict: NotRequired[list[Conflict]]
+
+
+class Interval(TypedDict):
+    """Przedział, w którym encja jest lub będzie włączona.
+
+    `executed` to fakt z recordera, `planned` pewny plan, `conditional` stan,
+    którego nie da się ustalić. `end` puste: przedział nie kończy się w tym dniu.
+    `start_event` i `end_event` to zdarzenia osi, które go zaczęły i zakończyły.
+    """
+
+    start: datetime
+    end: datetime | None
+    status: Literal["executed", "planned", "conditional"]
+    start_event: str | None
+    end_event: str | None
+
+
+class Device(TypedDict):
+    """Encja i jej przedziały włączenia w wybranym dniu."""
+
+    entity_id: str
+    intervals: list[Interval]
 
 
 class PlanSummary(TypedDict):

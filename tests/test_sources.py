@@ -146,7 +146,24 @@ async def test_time_and_pattern_triggers(hass: HomeAssistant) -> None:
         ),
         Group("and", ()),
         (),
+        # Wyzwalacz stanu i godzina z szablonu: może zadziałać w każdej chwili.
+        anytime=True,
     )
+
+
+async def test_clock_only_automation_cannot_fire_at_any_time(
+    hass: HomeAssistant,
+) -> None:
+    plan = await read(
+        hass,
+        triggers=[
+            {"trigger": "time", "at": "07:00"},
+            {"trigger": "sun", "event": "sunset"},
+            {"trigger": "state", "entity_id": "input_boolean.a", "enabled": False},
+        ],
+    )
+    assert len(plan.triggers) == 2
+    assert not plan.anytime
 
 
 async def test_sun_triggers(hass: HomeAssistant) -> None:

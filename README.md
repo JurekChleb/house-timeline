@@ -16,8 +16,13 @@ za nią to, co jest zaplanowane.
   które mają `id`.
 - **Plan vs wykonanie:** prognoza dnia jest zapisywana o północy i porównywana z tym, co
   się wydarzyło. Zaplanowane uruchomienie bez żadnego śladu jest oznaczone osobno.
-- **W przygotowaniu:** widok per urządzenie, harmonogramy, kalendarze i timery. Zakres
-  i etapy opisuje [PLAN.md](PLAN.md).
+- **Widok „Urządzenia”:** kiedy urządzenie było włączone i kiedy będzie. Przedział bez
+  zaplanowanego wyłączenia zostaje otwarty, a stan zależny od warunku jest oznaczony jako
+  niepewny.
+- **Konflikty:** dwie automatyzacje, które w krótkim odstępie nadają urządzeniu przeciwny
+  stan, są oznaczone czerwoną kropką. Odstęp (domyślnie 10 minut) ustawisz w opcjach.
+- **W przygotowaniu:** harmonogramy, kalendarze i timery. Zakres i etapy opisuje
+  [PLAN.md](PLAN.md).
 
 ## Użycie
 
@@ -26,6 +31,8 @@ za nią to, co jest zaplanowane.
 
    ```yaml
    type: custom:house-timeline-card
+   # opcjonalnie: karta otwiera się w widoku urządzeń
+   view: devices
    ```
 
 Karta działa na koncie bez uprawnień administratora. Listę obserwowanych domen zmienisz

@@ -81,6 +81,8 @@ uv run pytest -q
   `history.py`. The recorder is read-only for us, and so is the configuration HA holds:
   HA's validators rename keys in the dict they are given, so they get a copy of
   `raw_config`.
+- A planned on-interval whose end is not known stays open (`end` empty). Never guess an end,
+  and never show an uncertain state as certain.
 - `forecast.py` never touches `hass`. It computes occurrences with the functions HA itself
   uses; `tests/test_forecast_matches_ha.py` compares the result with a real HA run.
 - `tests/test_ha_contract.py` checks HA core, not our code. A failure there means an

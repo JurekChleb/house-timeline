@@ -11,8 +11,22 @@ const TEXT = {
     next: "Następny dzień",
     manual: "Ręcznie",
     unknown: "Bez znanej przyczyny",
+    viewRuns: "Automatyzacje",
+    viewDevices: "Urządzenia",
     loading: "Wczytuję…",
     empty: "Brak zdarzeń w tym dniu.",
+    noDevices: "Żadne urządzenie nie było i nie będzie włączone w tym dniu.",
+    on: "włączone",
+    staysOn: "włączone teraz, zostaje włączone",
+    plannedOn: "zaplanowane włączenie",
+    maybeOn: "może być włączone",
+    noEnd: "bez zaplanowanego wyłączenia w tym dniu",
+    until: (time) => `do ${time}`,
+    onBy: "włączenie",
+    offBy: "wyłączenie",
+    conflict: "konflikt",
+    anytime: (count) => `Mogą zadziałać w każdej chwili (${count})`,
+    anytimeNote: "Automatyzacje z wyzwalaczem, którego nie da się przewidzieć, np. zmianą stanu. Nie mają miejsca w prognozie.",
     failed: "Nie udało się wczytać osi czasu.",
     noHistory: "Historia jest niedostępna. Widać tylko prognozę.",
     noForecast: "Prognoza jest niedostępna. Widać tylko historię.",
@@ -75,6 +89,9 @@ const TEXT = {
       "Dotknij podkreślonej przyczyny, aby przejść do zdarzenia, które ją wywołało.",
       "„Ręcznie” to zmiany wywołane przez użytkownika. „Bez znanej przyczyny” to zmiany, dla których Home Assistant nie zapisał źródła, na przykład przycisk na urządzeniu albo inny system.",
       "Prążkowany znacznik to seria zwinięta w jeden wpis: w przeszłości uruchomienia, które niczego nie zmieniły, w prognozie uruchomienia częstsze niż co godzinę.",
+      "Widok „Urządzenia” pokazuje, kiedy urządzenie było włączone (pełny pasek) i kiedy będzie (pasek w ramce). Liczba obok nazwy to łączny czas włączenia. Pasek w przerywanej ramce to stan niepewny: zależy od warunku albo od akcji, której wyniku nie da się przewidzieć. Pasek, który rozmywa się w prawo, nie ma zaplanowanego wyłączenia w tym dniu.",
+      "Czerwona kropka to konflikt: dwie automatyzacje nadają temu samemu urządzeniu przeciwny stan w krótkim odstępie. Odstęp ustawisz w opcjach integracji.",
+      "Lista „Mogą zadziałać w każdej chwili” pod osią wymienia automatyzacje, których nie da się przewidzieć.",
       "Strzałki zmieniają dzień. Historia sięga tak daleko, jak rejestrator (recorder) Home Assistanta, a prognoza 14 dni naprzód.",
     ],
   },
@@ -88,8 +105,22 @@ const TEXT = {
     next: "Next day",
     manual: "Manual",
     unknown: "No known cause",
+    viewRuns: "Automations",
+    viewDevices: "Devices",
     loading: "Loading…",
     empty: "No events on this day.",
+    noDevices: "No device was or will be on this day.",
+    on: "on",
+    staysOn: "on now, stays on",
+    plannedOn: "planned to turn on",
+    maybeOn: "may be on",
+    noEnd: "no planned turn-off this day",
+    until: (time) => `until ${time}`,
+    onBy: "turned on by",
+    offBy: "turned off by",
+    conflict: "conflict",
+    anytime: (count) => `Can fire at any time (${count})`,
+    anytimeNote: "Automations with a trigger that cannot be predicted, for example a state change. They have no place in the forecast.",
     failed: "Could not load the timeline.",
     noHistory: "History is not available. Only the forecast is shown.",
     noForecast: "The forecast is not available. Only the history is shown.",
@@ -152,6 +183,9 @@ const TEXT = {
       "Tap an underlined cause to jump to the event that triggered it.",
       "“Manual” are changes made by a user. “No known cause” are changes for which Home Assistant recorded no source, for example a button on the device or another system.",
       "A striped mark is a series folded into one entry: in the past, runs that changed nothing; in the forecast, runs less than an hour apart.",
+      "The “Devices” view shows when a device was on (solid bar) and when it will be (framed bar). The number next to the name is the total time on. A dashed frame is an uncertain state: it depends on a condition or on an action whose result cannot be predicted. A bar that fades to the right has no planned turn-off that day.",
+      "A red dot is a conflict: two automations give the same device opposite states a short time apart. The gap is set in the integration options.",
+      "The “Can fire at any time” list under the axis names the automations that cannot be predicted.",
       "The arrows change the day. History goes back as far as the Home Assistant recorder, the forecast 14 days ahead.",
     ],
   },
@@ -168,6 +202,11 @@ const STYLE = `
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
   .head button { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid var(--divider-color); text-align: center; }
   .head .arrow { padding: 0; font-size: 26px; line-height: 1; }
+  .views { display: flex; margin-bottom: 12px; }
+  .views button { min-height: 44px; padding: 0 16px; border: 1px solid var(--divider-color); text-align: center; }
+  .views button:first-child { border-radius: 22px 0 0 22px; }
+  .views button:last-child { border-radius: 0 22px 22px 0; border-left: 0; }
+  .views button[aria-pressed="true"] { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
   .date { flex: 1 1 12rem; font-size: 1.3em; font-weight: 500; }
   .date span { margin-left: 10px; font-size: 0.7em; font-weight: 400; color: var(--secondary-text-color); }
   .help { margin: 0 0 14px; padding: 12px 12px 12px 32px; border-radius: 12px; background: var(--secondary-background-color); line-height: 1.45; }
@@ -196,6 +235,15 @@ const STYLE = `
   .mark.missed { --miss: var(--error-color, #db4437); }
   .mark.rep.skipped, .mark.rep.missed { background: repeating-linear-gradient(135deg, var(--miss) 0 1px, transparent 1px 6px); }
   .mark.rep.planned, .mark.rep.conditional { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 1px, transparent 1px 6px); }
+  .mark.open { border-right: 0; border-radius: 3px 0 0 3px; -webkit-mask-image: linear-gradient(to right, #000 55%, transparent); mask-image: linear-gradient(to right, #000 55%, transparent); }
+  .mark.conflict::after, .clash { content: ""; position: absolute; top: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--error-color, #db4437); }
+  .mark.conflict::after { top: -4px; right: -5px; }
+  .clash { margin-left: -4px; }
+  .alert { color: var(--error-color, #db4437); }
+  .any { margin: 14px 0 0; color: var(--secondary-text-color); }
+  .any button { min-height: 44px; }
+  .any p { margin: 4px 0 0; line-height: 1.45; }
+  .any b { font-weight: 500; color: var(--primary-text-color); }
   .lane.user { --mark: var(--accent-color); }
   .lane.unknown { --mark: var(--secondary-text-color); }
   .future { position: absolute; top: 0; bottom: 0; right: 0; background: var(--card-background-color); opacity: 0.6; }
@@ -224,13 +272,17 @@ class HouseTimelineCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._open = new Set();
     this._help = false;
+    this._view = "runs";
+    this._any = false;
     this._onVisible = () => {
       if (!document.hidden) this._refresh();
     };
     this.shadowRoot.addEventListener("click", (event) => this._click(event));
   }
 
-  setConfig() {}
+  setConfig(config) {
+    this._view = config?.view === "devices" ? "devices" : "runs";
+  }
 
   getCardSize() {
     return 6;
@@ -273,15 +325,21 @@ class HouseTimelineCard extends HTMLElement {
 
   async _load() {
     const date = this._date;
+    // Przedziały włączenia kosztują zapytanie do recordera: tylko w ich widoku.
+    const intervals = this._view === "devices";
     this._followsToday = date === this._today();
-    if (this._data?.date !== date) {
+    if (this._data?.date !== date || (intervals && !this._data.devices)) {
       this._data = null;
       this._error = null;
       this._render();
     }
     try {
-      const data = await this._hass.callWS({ type: "house_timeline/day", date });
-      if (date !== this._date) return;
+      const data = await this._hass.callWS({
+        type: "house_timeline/day",
+        date,
+        ...(intervals ? { intervals } : {}),
+      });
+      if (date !== this._date || intervals !== (this._view === "devices")) return;
       this._data = { ...data, date };
       this._error = null;
     } catch (err) {
@@ -293,7 +351,7 @@ class HouseTimelineCard extends HTMLElement {
 
   _click(event) {
     const el = event.target.closest(
-      "[data-nav],[data-today],[data-help],[data-lane],[data-goto]"
+      "[data-nav],[data-today],[data-help],[data-lane],[data-goto],[data-view],[data-any]"
     );
     if (!el || el.disabled) return;
     const data = el.dataset;
@@ -306,12 +364,19 @@ class HouseTimelineCard extends HTMLElement {
     } else if ("help" in data) {
       this._help = !this._help;
       this._render();
+    } else if ("any" in data) {
+      this._any = !this._any;
+      this._render();
+    } else if (data.view) {
+      this._view = data.view;
+      this._load();
     } else if (data.lane) {
       if (!this._open.delete(data.lane)) this._open.add(data.lane);
       this._render();
     } else if (data.goto) {
       event.preventDefault();
       const target = this._data.events.find((ev) => ev.id === data.goto);
+      this._view = "runs";
       this._open.add(this._laneKey(target));
       this._flash = target.id;
       this._render();
@@ -380,6 +445,8 @@ class HouseTimelineCard extends HTMLElement {
       this._error,
       [...this._open],
       this._help,
+      this._view,
+      this._any,
       this._flash,
       this._lang(),
     ]);
@@ -430,7 +497,8 @@ class HouseTimelineCard extends HTMLElement {
       const start = Date.parse(this._data.start);
       const span = Date.parse(this._data.end) - start;
       hours = Math.round(span / 3600000);
-      const lanes = this._lanes();
+      const devices = this._view === "devices";
+      const lanes = devices ? this._data.devices || [] : this._lanes();
       const missing = this._data.unavailable || [];
       const warn =
         (missing.includes("history") ? `<p class="warn">${esc(t.noHistory)}</p>` : "") +
@@ -445,8 +513,13 @@ class HouseTimelineCard extends HTMLElement {
         (plan?.planned ? `<p class="plan">${esc(t.plan(plan) + since)}</p>` : "") +
         (lanes.length
           ? this._axis(start, hours) +
-            lanes.map((lane) => this._lane(lane, start, span)).join("")
-          : `<p class="note">${esc(t.empty)}</p>`);
+            lanes
+              .map((lane) =>
+                devices ? this._device(lane, start, span) : this._lane(lane, start, span)
+              )
+              .join("")
+          : `<p class="note">${esc(devices ? t.noDevices : t.empty)}</p>`) +
+        (devices ? "" : this._anytime());
     }
 
     return `<ha-card><div class="wrap" style="--hours:${hours}">
@@ -458,6 +531,10 @@ class HouseTimelineCard extends HTMLElement {
         }>›</button>
         <button data-today ${date === today ? "disabled" : ""}>${esc(t.goToday)}</button>
         <button data-help aria-expanded="${this._help}">${esc(t.help)}</button>
+      </div>
+      <div class="views">
+        <button data-view="runs" aria-pressed="${this._view === "runs"}">${esc(t.viewRuns)}</button>
+        <button data-view="devices" aria-pressed="${this._view === "devices"}">${esc(t.viewDevices)}</button>
       </div>
       ${
         this._help
@@ -530,7 +607,8 @@ class HouseTimelineCard extends HTMLElement {
         const left = at(ev.start);
         const width = ev.end ? at(ev.end) - left : 0;
         const kind = ev.status === "executed" ? "" : ` ${ev.status}`;
-        return `<i class="mark${ev.repeat ? " rep" : ""}${kind}" style="left:${left}%;width:${width}%"></i>`;
+        const clash = ev.conflict?.length ? " conflict" : "";
+        return `<i class="mark${ev.repeat ? " rep" : ""}${kind}${clash}" style="left:${left}%;width:${width}%"></i>`;
       })
       .join("");
     const ahead = lane.ahead === null ? "+…" : lane.ahead ? `+${lane.ahead}` : "";
@@ -579,6 +657,11 @@ class HouseTimelineCard extends HTMLElement {
         .join(", ");
     }
     repeat = repeat ? `<div class="cause">${esc(repeat)}</div>` : "";
+    const clash = ev.conflict?.length
+      ? `<div class="alert">${esc(t.conflict)}: ${ev.conflict
+          .map((item) => this._rival(item))
+          .join("; ")}</div>`
+      : "";
     // Uruchomienie, które się nie odbyło, niczego nie zmieniło.
     const effects = skipped || ev.status === "missed"
       ? ""
@@ -599,7 +682,141 @@ class HouseTimelineCard extends HTMLElement {
     const flash = this._flash === ev.id ? ' class="flash"' : "";
     return `<li id="ev-${esc(ev.id)}"${flash}><time>${before}${esc(
       began
-    )}</time><div>${status}${cause}${repeat}${effects}</div></li>`;
+    )}</time><div>${status}${clash}${cause}${repeat}${effects}</div></li>`;
+  }
+
+  /* Nazwa wiersza, w którym leży zdarzenie: automatyzacja, "Ręcznie" itd. */
+  _owner(ev) {
+    const t = this._t();
+    if (ev.source) return ev.name || this._name(ev.source);
+    return ev.cause.kind === "user" ? t.manual : t.unknown;
+  }
+
+  _link(ev) {
+    return `<a href="#" data-goto="${esc(ev.id)}">${esc(this._owner(ev))}</a>`;
+  }
+
+  /* Z kim i o co kłóci się zdarzenie. */
+  _rival(item) {
+    const other = this._data.events.find((ev) => ev.id === item.id);
+    if (!other) return "";
+    const effect = other.effects.find((fx) => fx.entity_id === item.entity_id);
+    const about = `${this._name(item.entity_id)}, ${this._time(effect?.at || other.start)}`;
+    return `${this._link(other)} (${esc(about)})`;
+  }
+
+  /* Wiersz urządzenia: paski, kiedy było i będzie włączone. */
+  _device(device, start, span) {
+    const t = this._t();
+    const key = `dev:${device.entity_id}`;
+    const open = this._open.has(key);
+    const end = start + span;
+    const at = (value) => Math.min(100, Math.max(0, ((value - start) / span) * 100));
+    let total = 0;
+    const bars = device.intervals
+      .map((item) => {
+        const from = Date.parse(item.start);
+        const to = item.end ? Date.parse(item.end) : end;
+        if (item.status === "executed") total += to - from;
+        const kind = item.status === "executed" ? "" : ` ${item.status}`;
+        return `<i class="mark${kind}${item.end ? "" : " open"}" style="left:${at(from)}%;width:${at(to) - at(from)}%"></i>`;
+      })
+      .join("");
+    const clashes = this._clashes(device.entity_id);
+    const dots = clashes
+      .map((clash) => `<i class="clash" style="left:${at(Date.parse(clash.at))}%"></i>`)
+      .join("");
+    return `<section class="lane">
+      <button class="row" data-lane="${esc(key)}" aria-expanded="${open}">
+        <span class="name">${esc(this._name(device.entity_id))}</span>
+        <span class="count">${esc(total ? this._duration(total) : "")}</span>
+        <span class="track"><i class="future"></i>${bars}${dots}<i class="now"></i></span>
+      </button>
+      ${
+        open
+          ? `<ol class="list">${clashes
+              .map(
+                (clash) =>
+                  `<li><time>${esc(this._time(clash.at))}</time><div class="alert">${esc(
+                    t.conflict
+                  )}: ${this._link(clash.ev)} ↔ ${this._link(clash.other)}</div></li>`
+              )
+              .join("")}${device.intervals.map((item) => this._interval(item)).join("")}</ol>`
+          : ""
+      }
+    </section>`;
+  }
+
+  /* Konflikty o jedną encję, każda para raz. */
+  _clashes(entityId) {
+    const found = [];
+    const seen = new Set();
+    for (const ev of this._data.events) {
+      for (const item of ev.conflict || []) {
+        const pair = [ev.id, item.id].sort().join("|");
+        if (item.entity_id !== entityId || seen.has(pair)) continue;
+        seen.add(pair);
+        const other = this._data.events.find((one) => one.id === item.id);
+        const effect = ev.effects.find((fx) => fx.entity_id === entityId);
+        if (other) found.push({ ev, other, at: effect?.at || ev.start });
+      }
+    }
+    return found;
+  }
+
+  _interval(item) {
+    const t = this._t();
+    const label =
+      item.status === "executed"
+        ? t.on
+        : item.status === "conditional"
+          ? t.maybeOn
+          : item.start_event
+            ? t.plannedOn
+            : t.staysOn;
+    const until = item.end
+      ? `${t.until(this._time(item.end))}${
+          item.status === "executed"
+            ? ` (${this._duration(Date.parse(item.end) - Date.parse(item.start))})`
+            : ""
+        }`
+      : t.noEnd;
+    const by = (text, id) => {
+      const ev = id && this._data.events.find((one) => one.id === id);
+      return ev ? `<div class="cause">${esc(text)}: ${this._link(ev)}</div>` : "";
+    };
+    return `<li><time>${esc(this._time(item.start))}</time><div><div class="cause"><b>${esc(
+      label
+    )}</b>, ${esc(until)}</div>${by(t.onBy, item.start_event)}${by(
+      t.offBy,
+      item.end_event
+    )}</div></li>`;
+  }
+
+  /* "3 h 20 min", "45 min": czas włączenia. */
+  _duration(ms) {
+    const minutes = Math.max(1, Math.round(ms / 60000));
+    const hours = Math.floor(minutes / 60);
+    return [hours ? `${hours} h` : "", minutes % 60 ? `${minutes % 60} min` : ""]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  /* Automatyzacje, których nie da się umieścić w prognozie. */
+  _anytime() {
+    const t = this._t();
+    const items = this._data.anytime || [];
+    if (!items.length) return "";
+    return `<div class="any">
+      <button data-any aria-expanded="${this._any}">${esc(t.anytime(items.length))}</button>
+      ${
+        this._any
+          ? `<p>${esc(t.anytimeNote)}</p><p><b>${items
+              .map((item) => esc(item.name))
+              .join("</b>, <b>")}</b></p>`
+          : ""
+      }
+    </div>`;
   }
 
   /* Od czego zależy uruchomienie warunkowe albo dlaczego zostało pominięte:

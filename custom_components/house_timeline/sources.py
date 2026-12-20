@@ -179,14 +179,16 @@ async def async_read(hass: HomeAssistant, domains: Collection[str]) -> list[Plan
         if (config := await validated(entity, validate_automation)) is None:
             continue
         state = hass.states.get(entity.entity_id)
+        triggers, anytime = _triggers(hass, config[CONF_TRIGGERS])
         plans.append(
             Plan(
                 entity_id=entity.entity_id,
                 name=state.name if state else entity.entity_id,
                 enabled=state is not None and state.state == STATE_ON,
-                triggers=_triggers(hass, config[CONF_TRIGGERS]),
+                triggers=triggers,
                 condition=_group(hass, "and", config.get(CONF_CONDITIONS, [])),
                 targets=_targets(hass, config[CONF_ACTIONS], sequences, domains),
+                anytime=anytime,
             )
         )
     return plans
@@ -292,66 +294,84 @@ def _weekdays(value: str | list[str] | None) -> frozenset[str] | None:
     return frozenset([value] if isinstance(value, str) else value)
 
 
-def _triggers(hass: HomeAssistant, configs: list[ConfigType]) -> tuple[Trigger, ...]:
-    """Przetłumacz wyzwalacze przewidywalne w czasie; pozostałe pomiń."""
+def _triggers(
+    hass: HomeAssistant, configs: list[ConfigType]
+) -> tuple[tuple[Trigger, ...], bool]:
+    """Przetłumacz wyzwalacze przewidywalne w czasie.
+
+    Druga wartość mówi, czy któryś włączony wyzwalacz jest nieprzewidywalny
+    (zmiana stanu, zdarzenie, szablon): automatyzacja może wtedy zadziałać
+    w każdej chwili.
+    """
     found: list[Trigger] = []
+    anytime = False
     for config in configs:
         if config.get(CONF_ENABLED, True) is not True:
             continue
-        platform: str = config[CONF_PLATFORM]
-        options: ConfigType = config.get(CONF_OPTIONS) or {}
-        if platform == "time":
-            weekdays = _weekdays(config.get("weekday"))
-            for at in config["at"]:
-                found += _time_at(hass, at, weekdays)
-        elif platform == "time_pattern":
-            hours, minutes, seconds = (
-                config.get(key) for key in ("hours", "minutes", "seconds")
+        translated, complete = _trigger(hass, config)
+        anytime = anytime or not complete
+        found += translated
+    return tuple(found), anytime
+
+
+def _trigger(hass: HomeAssistant, config: ConfigType) -> tuple[list[Trigger], bool]:
+    """Przetłumacz jeden wyzwalacz; fałsz, gdy nie w całości da się go przewidzieć."""
+    found: list[Trigger] = []
+    platform: str = config[CONF_PLATFORM]
+    options: ConfigType = config.get(CONF_OPTIONS) or {}
+    if platform == "time":
+        weekdays = _weekdays(config.get("weekday"))
+        parts = [_time_at(hass, at, weekdays) for at in config["at"]]
+        # Godzina z szablonu albo z encji, która jej teraz nie podaje.
+        return [trigger for part in parts for trigger in part], all(parts)
+    if platform == "time_pattern":
+        hours, minutes, seconds = (
+            config.get(key) for key in ("hours", "minutes", "seconds")
+        )
+        # Jak w HA: podana większa jednostka zeruje mniejsze.
+        if minutes is None and hours is not None:
+            minutes = 0
+        if seconds is None and minutes is not None:
+            seconds = 0
+        found.append(
+            Clock(
+                tuple(dt_util.parse_time_expression(seconds, 0, 59)),
+                tuple(dt_util.parse_time_expression(minutes, 0, 59)),
+                tuple(dt_util.parse_time_expression(hours, 0, 23)),
+                "time pattern",
             )
-            # Jak w HA: podana większa jednostka zeruje mniejsze.
-            if minutes is None and hours is not None:
-                minutes = 0
-            if seconds is None and minutes is not None:
-                seconds = 0
-            found.append(
-                Clock(
-                    tuple(dt_util.parse_time_expression(seconds, 0, 59)),
-                    tuple(dt_util.parse_time_expression(minutes, 0, 59)),
-                    tuple(dt_util.parse_time_expression(hours, 0, 23)),
-                    "time pattern",
+        )
+    elif platform == "sun":
+        crossings = ((options["event"], None),)
+        description = f"sun event {options['event']}"
+        found.append(Sun(crossings, options[CONF_OFFSET], description))
+    elif platform in _SUN_EVENTS or platform in _SUN_HOURS:
+        offset: timedelta = options[CONF_OFFSET]
+        if options["offset_type"] == "before":
+            offset = -offset
+        name = platform.removeprefix("sun.")
+        if platform in _SUN_HOURS:
+            rising, setting = _SUN_HOURS[platform]
+            period = options["period"]
+            crossings = tuple(
+                (event, -elevation)
+                for event, elevation, skipped in (
+                    ("dawn", rising, "evening"),
+                    ("dusk", setting, "morning"),
                 )
+                if period != skipped
             )
-        elif platform == "sun":
-            crossings = ((options["event"], None),)
-            description = f"sun event {options['event']}"
-            found.append(Sun(crossings, options[CONF_OFFSET], description))
-        elif platform in _SUN_EVENTS or platform in _SUN_HOURS:
-            offset: timedelta = options[CONF_OFFSET]
-            if options["offset_type"] == "before":
-                offset = -offset
-            name = platform.removeprefix("sun.")
-            if platform in _SUN_HOURS:
-                rising, setting = _SUN_HOURS[platform]
-                period = options["period"]
-                crossings = tuple(
-                    (event, -elevation)
-                    for event, elevation, skipped in (
-                        ("dawn", rising, "evening"),
-                        ("dusk", setting, "morning"),
-                    )
-                    if period != skipped
-                )
-            else:
-                name = _SUN_EVENTS[platform]
-                twilight = options.get(CONF_TYPE)
-                depression = (
-                    float(astral.Depression[twilight.upper()].value)
-                    if twilight
-                    else None
-                )
-                crossings = ((name, depression),)
-            found.append(Sun(crossings, offset, f"sun event {name}"))
-    return tuple(found)
+        else:
+            name = _SUN_EVENTS[platform]
+            twilight = options.get(CONF_TYPE)
+            depression = (
+                float(astral.Depression[twilight.upper()].value)
+                if twilight
+                else None
+            )
+            crossings = ((name, depression),)
+        found.append(Sun(crossings, offset, f"sun event {name}"))
+    return found, bool(found)
 
 
 def _time_at(

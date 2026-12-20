@@ -1,6 +1,6 @@
 # House Timeline – plan wdrożenia
 
-Stan na 2026-12-20. Etap 0 wykonany. Etapy 1, 2 i 3 napisane i sprawdzone na danych przykładowych, czekają na odbiór na danych właściciela.
+Stan na 2026-12-20. Etap 0 wykonany. Etapy 1–4 napisane i sprawdzone na danych przykładowych, czekają na odbiór na danych właściciela.
 
 **Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
 „🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
@@ -70,6 +70,7 @@ custom_components/house_timeline/
   forecast.py      silnik prognozy: czyste funkcje, bez hass
   history.py       zapytania do recordera i składanie łańcuchów
   snapshot.py      migawka prognozy dnia i porównanie planu z wykonaniem
+  devices.py       widok per urządzenie: przedziały włączenia, konflikty (czyste funkcje)
   calendar.py      encja calendar.house_timeline
   websocket.py     jedna komenda API dla karty
   brand/, translations/ (pl, en), manifest.json
@@ -113,6 +114,9 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
   Gdy HA nie działał o północy albo integracja jest nowa, migawka powstaje po starcie i obejmuje dzień od tej chwili (pole `from`).
   Zapisanego dnia nie nadpisujemy. Plik znika razem z integracją.
 - **Plan vs wykonanie:** przy odczycie dnia zdarzenia z migawki są dopasowywane do faktów z recordera (reguła w pkt 2.4.6).
+- **Przedziały włączenia** liczymy tylko wtedy, gdy karta o nie poprosi (widok „Urządzenia”), bo wymagają osobnego zapytania do recordera.
+  Fakty daje [`recorder.history.get_significant_states`][rec-hist], czyli ta sama funkcja, z której korzysta natywna historia HA, więc
+  wynik jest z nią zgodny z konstrukcji. Plan wynika ze skutków zdarzeń prognozy (reguły w pkt 2.5.9).
 
 ### 2.3 Model zdarzenia na osi
 
@@ -124,7 +128,7 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
 | `source` | str | encja źródłowa: automatyzacja, skrypt, schedule, timer, kalendarz |
 | `name` | str | nazwa przyjazna |
 | `status` | enum | `executed`, `skipped` (wyzwalacz zadziałał, uruchomienia nie było), `missed` (było w planie dnia, nie ma śladu), `planned`, `conditional` |
-| `conflict` | lista `id` | z czym koliduje, pusta = brak (etap 4) |
+| `conflict` | lista `{id, entity_id}` | z którym zdarzeniem i o którą encję koliduje, pusta = brak |
 | `cause` | obiekt | `kind`: `user` / `automation` / `time` / `sun` / `state` / `unknown`, oraz `entity_id`, `event_id` rodzica i `description` (opis wyzwalacza z HA) |
 | `effects` | lista | `{entity_id, state, at, link}`, gdzie `link` = `certain` / `probable`. W historii `probable` to powiązanie z pkt 2.4.3, w prognozie skutek zależny od przebiegu akcji. W prognozie `state` i `at` bywają puste |
 | `reason` | obiekt / brak | `{conditions: [{kind, entities}]}`: warunki, których nie da się ocenić. Przy `skipped` dochodzi `skip`: `conditions` (warunek niespełniony) albo `running` (poprzednie uruchomienie trwało, limit trybu), a `conditions` to warunek, który zatrzymał uruchomienie |
@@ -170,16 +174,28 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
    po kroku-warunku albo po gałęzi ze `stop` jest niepewne. Akcji i celów z szablonu nie zgadujemy. Wywołania skryptów rozwijamy do 5 poziomów:
    wywołanie wprost czeka na koniec skryptu, `script.turn_on` nie czeka. Stan podajemy tylko dla `turn_on` / `turn_off` w domenach,
    w których oznaczają „on” / „off”.
-6. Konflikt: dwa różne źródła nadają tej samej encji przeciwny stan w ciągu 10 minut (próg w ustawieniach).
+6. Konflikt: dwa różne źródła nadają tej samej encji przeciwny stan (włączone / wyłączone) w ciągu 10 minut. Próg jest w opcjach
+   integracji (1–120 min). Szukamy go wśród zdarzeń prognozy jednego dnia, także warunkowych. Faktów nie oznaczamy: para „czujnik
+   ruchu włącza, brak ruchu wyłącza” jest zamierzona, a w historii dawałaby konflikt przy każdym użyciu. Para przez północ nie jest wykrywana.
 7. Serię z odstępem krótszym niż godzina zwijamy do jednego wpisu z `repeat` na każdy ciągły odcinek, w którym warunki ją dopuszczają.
    Bez tego wzorzec co minutę dałby 20 160 wpisów na 14 dni. Serii gęstszej niż co minutę (ponad 1500 uruchomień na dobę) nie rozwijamy
    wcale: jest jednym wpisem bez liczby uruchomień, a każdy warunek czyni ją warunkową.
 8. Horyzont: dziś i 14 pełnych dni. Wartości z encji (`input_datetime`, czujnik czasu) bierzemy z chwili liczenia.
+9. **Przedziały włączenia w prognozie.** Stan encji jest trójwartościowy: włączona, wyłączona, niepewna. Start to stan encji w tej chwili,
+   a stan na początku przyszłego dnia wynika z planu dni poprzednich. Pewna akcja włączenia lub wyłączenia ustawia stan. Akcja niepewna
+   (zdarzenie warunkowe, skutek zależny od przebiegu, nieznany czas, seria) zmienia stan na niepewny, chyba że już zgadza się z jej celem.
+   Akcja o nieznanym wyniku (np. `toggle`) daje stan niepewny. Stan włączony to przedział `planned`, niepewny to `conditional`.
+   **Przedział, który nie kończy się w danym dniu, ma koniec pusty: końca nie zgadujemy.** Encja włączona teraz i nieobjęta planem
+   jest pokazana jako włączona do końca dzisiejszego dnia, a w dniach przyszłych pokazujemy tylko encje, których dotyczy plan.
+   „Włączone” mają tylko domeny, w których to pojęcie ma sens (światła, przełączniki, rolety, zamki, klimatyzacja, odtwarzacze, odkurzacze
+   i podobne). Lista stanów spoczynku jest wzorowana na frontendzie HA **[Z]**.
 
 ### 2.6 API i bezpieczeństwo (K4)
 
-- Jedna komenda `house_timeline/day {date}`. Zwraca zdarzenia dnia: przeszłość z recordera, a od „teraz” prognozę. Przedziały włączenia
-  per encja dojdą w etapie 4. Nie wymaga admina. Pole `unavailable` wymienia część, której nie udało się policzyć (`history`, `forecast`),
+- Jedna komenda `house_timeline/day {date, intervals}`. Zwraca zdarzenia dnia: przeszłość z recordera, a od „teraz” prognozę.
+  Z `intervals: true` dodaje `devices`: przedziały włączenia per encja, `{start, end, status, start_event, end_event}`, gdzie dwa ostatnie
+  pola wskazują zdarzenia osi, które przedział zaczęły i zakończyły. Pole `anytime` wymienia włączone automatyzacje z wyzwalaczem,
+  którego nie da się przewidzieć. Nie wymaga admina. Pole `unavailable` wymienia część, której nie udało się policzyć (`history`, `forecast`),
   a druga działa dalej.
 - Odpowiedź nigdy nie zawiera: danych akcji, treści szablonów, zmiennych, surowej konfiguracji, nazw użytkowników.
 - Encje bez prawa odczytu dla danego użytkownika są usuwane z odpowiedzi, także z listy niepewnych warunków.
@@ -197,6 +213,9 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
   integracji **[F]**. Adres zawiera wersję, żeby iPad nie trzymał starego pliku.
 - Układ pod iPada i iPhone'a: duża oś i czcionka, kolory z motywu HA (jasny/ciemny), przycisk „Instrukcja”, polski i angielski.
 - Dla dnia dzisiejszego karta odświeża się co 60 s i po powrocie do widoku.
+- Dwa widoki: „Automatyzacje” (wiersz na źródło) i „Urządzenia” (wiersz na encję, paski włączenia). Widok startowy ustawia
+  opcja karty `view: devices`. Konflikt to czerwona kropka przy zdarzeniu i przy pasku urządzenia. Pod osią jest lista
+  „Mogą zadziałać w każdej chwili”.
 
 ## 3. Macierz wyzwalaczy i warunków
 
@@ -215,7 +234,7 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
 | `schedule.block_started`, `block_ended`, `state` na `schedule.*` | przewidywalny | `for` przesuwa czas, ale zdarzenie staje się warunkowe |
 | `calendar` i `calendar.event_started/ended` z `offset` | przewidywalny* | *kalendarz może się zmienić, HA odczytuje go co 15 minut |
 | `timer.finished`, `timer.remaining_time_reached` | warunkowy | tylko gdy timer działa, jedno wystąpienie |
-| `state`, `numeric_state`, `template`, `event`, `mqtt`, `webhook`, `zone`, `device`, `tag`, `homeassistant` i pozostałe purpose-specific | nieprzewidywalny | bez miejsca na osi. Lista „może zadziałać w każdej chwili” w karcie jest do zrobienia w etapie 4 |
+| `state`, `numeric_state`, `template`, `event`, `mqtt`, `webhook`, `zone`, `device`, `tag`, `homeassistant` i pozostałe purpose-specific | nieprzewidywalny | bez miejsca na osi. Karta wymienia takie automatyzacje na liście „Mogą zadziałać w każdej chwili” |
 
 ### 3.2 Warunki
 
@@ -297,11 +316,24 @@ Nie obejmuje Twoich przeglądów ani obserwacji na żywym HA, a to one wyznaczą
 
 Pominięcia zbierają się tylko od chwili wdrożenia, wstecz się ich nie odtworzy.
 
-### Etap 4 – widok per urządzenie i konflikty (ok. 15 min)
+### Etap 4 – widok per urządzenie i konflikty (napisany 2026-12-20, odbiór na danych właściciela otwarty)
 - **Zależności:** etapy 1 i 2.
-- **Kroki:** przedziały włączenia z historii i prognozy, przełącznik widoku, flaga konfliktu.
+- **Kroki:** przedziały włączenia z historii i prognozy, przełącznik widoku, flaga konfliktu, lista automatyzacji nieprzewidywalnych.
 - **Odbiór:** przedziały z przeszłości zgadzają się z natywną historią dla 5 wybranych encji. Przedział planowany bez znanego końca
   jest otwarty, a nie zgadnięty. Dwie testowe automatyzacje o przeciwnym skutku dają konflikt.
+- **Wynik w testach** (HA 2026.10.4): przedziały 5 encji (w tym zniknięcie urządzenia w trakcie włączenia) równe przedziałom policzonym
+  z odpowiedzi natywnej historii `history/history_during_period`. Plan: przedział zamknięty przez inną automatyzację, otwarty, niepewny,
+  przeniesienie stanu na następny dzień. Konflikt dwóch automatyzacji i jego brak po zmianie progu. Lista nieprzewidywalnych.
+  Filtr uprawnień dla każdej z tych części. Testy wykrywają celowo zepsutą logikę (9 prób).
+- **Wynik na danych przykładowych** (HA 2026.12.2 uruchomiony lokalnie, 7 automatyzacji, konto bez admina): przedziały włączenia
+  5 encji zgodne z natywną historią co do milisekundy. Lampa włączona teraz ma plan „do 22:05”, bo wtedy wyłącza ją automatyzacja.
+  Wentylator zależny od warunku ma przedział niepewny z otwartym końcem. Dwie automatyzacje o przeciwnym skutku w odstępie 5 minut
+  są oznaczone jako konflikt, a po ustawieniu progu na 3 minuty w opcjach integracji już nie. Odpowiedź API z przedziałami w 3 ms.
+  Karta sprawdzona na zrzutach: oba widoki, szerokość iPada i iPhone'a, motyw jasny i ciemny, instrukcja po angielsku.
+- **Odstępstwa od pierwotnego planu:** przedziały są liczone na życzenie karty, a nie przy każdym odczycie dnia. Konflikty dotyczą
+  tylko prognozy (pkt 2.5.6). Przy okazji usunięta usterka z etapu 1: opis wyzwalacza z nazwą encji, której użytkownik nie ma prawa
+  czytać, nie trafia już do odpowiedzi.
+- **Zostało do odbioru:** porównanie z natywną historią dla 5 encji na Twoim HA.
 
 ### Etap 5 – pozostałe źródła (ok. 15 min)
 - **Zależności:** etap 2.
@@ -379,6 +411,8 @@ Otwarte, nie blokują etapu 0:
   encji przy każdym utworzeniu podpinają nasłuch stanów i pytają recorder **[F]**. Koszt i kruchość są za duże jak na podpowiedź.
   Dokładny powód widać po fakcie w pominięciu.
 - Ustawienie ukrywające pominięcia wybranych automatyzacji, jeśli na Twoich danych okaże się ich za dużo.
+- Konflikt przez północ i konflikt między tym, co już się wydarzyło, a tym, co jest zaplanowane.
+- Stan po akcjach innych niż `turn_on` / `turn_off` (np. `cover.open_cover`, `toggle` przy znanym stanie) w przedziałach włączenia.
 - Błędy wykonania z traces jako osobne oznaczenie na osi.
 - Harmonogramy z scheduler-component, jeśli kiedyś się pojawią (ustalenia: pkt 1, wiersze 5 i 5b).
 - Wykluczone zgodnie ze zleceniem: edycja harmonogramów z karty, Homey, powiadomienia, LLM.
@@ -405,6 +439,7 @@ Otwarte, nie blokują etapu 0:
 | Trzy warunki, pierwszy spełniony, drugi (grupa `or`) nie | trace ma wynik `false` tylko w `condition/1`; trzeci warunek nie jest sprawdzany |
 | Wyzwalacz stanu z niespełnionym warunkiem | trace podaje encję wyzwalacza w `trigger.entity_id` |
 | 7 pominięć w jednej minucie | odczyt widzi 5 ostatnich traces, licznik oznaczony jako dolne ograniczenie |
+| Stany 5 encji z `get_significant_states` i z `history/history_during_period` | te same chwile zmian; zniknięcie urządzenia jest osobnym stanem |
 
 Od etapu 0 scenariusze pilnuje `tests/test_ha_contract.py`, dodatkowo także utraty contextu po 5 s.
 
@@ -412,6 +447,7 @@ Nie uruchomiono: zachowania scheduler-component i blueprintów. Te wiersze opier
 
 [lb-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L453-L464
 [cond-pkg]: https://github.com/home-assistant/core/tree/2026.12.2/homeassistant/helpers/condition
+[rec-hist]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/history/__init__.py
 [lb-adm]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L523-L536
 [lb-row]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/processor.py#L382-L391
 [lazy]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/models/state.py#L60

@@ -13,7 +13,11 @@
         "title": "Ustawienia osi czasu",
         "description": "Zmiany stanu z zaznaczonych domen trafiają na oś jako skutki. Im więcej domen, tym więcej wpisów.",
         "data": {
-          "domains": "Obserwowane domeny"
+          "domains": "Obserwowane domeny",
+          "conflict_minutes": "Konflikt: odstęp w minutach"
+        },
+        "data_description": {
+          "conflict_minutes": "Dwie automatyzacje, które w takim odstępie nadają urządzeniu przeciwny stan, oś oznacza jako konflikt."
         }
       }
     }
