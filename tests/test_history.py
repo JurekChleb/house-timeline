@@ -5,9 +5,8 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
-from helpers import on_event, setup_home, spin, turn_on
+from helpers import Connect, on_event, setup_home, spin, turn_on
 from homeassistant.auth.models import User
 from homeassistant.components.recorder import get_instance
 from homeassistant.core import Context, HomeAssistant
@@ -16,15 +15,13 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_to_bytes
 from pytest_homeassistant_custom_component.common import (
     CLIENT_ID,
-    MockConfigEntry,
     MockUser,
     async_fire_time_changed,
 )
 
-from custom_components.house_timeline.const import DEFAULT_DOMAINS, DOMAIN
+from custom_components.house_timeline.const import DEFAULT_DOMAINS
+from custom_components.house_timeline.forecast import Target
 from custom_components.house_timeline.history import Row, build_events, read_day
-
-type Connect = Callable[[str], Awaitable[Callable[..., Awaitable[dict[str, Any]]]]]
 
 A, B, C, D, E_ = (bytes([n]) * 16 for n in range(1, 6))
 
@@ -53,6 +50,7 @@ def test_cause_comes_from_the_trigger_when_nothing_else_is_known() -> None:
             run(5, E_),
         ],
         {},
+        {},
     )
     kinds = [event["cause"]["kind"] for event in events]
     assert kinds == ["time", "time", "sun", "unknown", "unknown"]
@@ -67,6 +65,7 @@ def test_change_without_a_run_joins_the_event_that_caused_it() -> None:
             change(3, B, "switch.heater", parent=A),
         ],
         {},
+        {},
     )
     assert [effect["entity_id"] for effect in event["effects"]] == [
         "climate.room",
@@ -77,7 +76,7 @@ def test_change_without_a_run_joins_the_event_that_caused_it() -> None:
 
 def test_manual_and_unexplained_changes() -> None:
     manual, unexplained = build_events(
-        [change(1, A, "light.a", by_user=True), change(2, B, "light.b")], {}
+        [change(1, A, "light.a", by_user=True), change(2, B, "light.b")], {}, {}
     )
     assert (manual["source"], manual["cause"]["kind"]) == (None, "user")
     assert (unexplained["source"], unexplained["cause"]["kind"]) == (None, "unknown")
@@ -87,43 +86,68 @@ def test_runs_without_effects_collapse_into_one_entry() -> None:
     rows = [run(at, bytes([at]) * 16, trigger="time") for at in range(10, 14)]
     rows.append(change(13.5, bytes([12]) * 16, "sensor.untracked"))
     rows[-1] = Row(13.5, E_, bytes([12]) * 16, False, "run", "automation.child")
-    series, child = build_events(rows, {})
+    series, child = build_events(rows, {}, {})
 
-    assert series["repeat"] == {"count": 4}
+    assert series["repeat"] == {"count": 4, "every_s": None}
     assert series["end"] == dt_util.utc_from_timestamp(13)
     assert child["cause"]["kind"] == "automation"
     assert ulid_to_bytes(child["cause"]["event_id"]) == bytes([10]) * 16
 
 
+def test_unexplained_change_joins_the_run_that_aimed_at_it() -> None:
+    def link(*rows: Row) -> list[list[tuple[str, str, str]]]:
+        targets = {
+            "automation.x": [
+                Target("light.slow", "on", timedelta(0), True),
+                Target("light.later", None, timedelta(seconds=300), True),
+                Target("light.waited", "on", None, True),
+            ]
+        }
+        events = build_events([run(100, A, trigger="time"), *rows], {}, targets)
+        return [
+            [(e["entity_id"], e["state"], e["link"]) for e in event["effects"]]
+            for event in events
+        ]
+
+    # Urządzenie potwierdziło stan po 20 s, bez związku z uruchomieniem.
+    assert link(change(120, B, "light.slow")) == [[("light.slow", "on", "probable")]]
+    # Akcja po delay: okno liczy się od spodziewanej chwili akcji.
+    assert link(change(430, B, "light.later")) == [
+        [("light.later", "on", "probable")]
+    ]
+    early = change(250, B, "light.later")
+    assert link(early) == [[], [("light.later", "on", "certain")]]
+    # Za późno, przed uruchomieniem, inna encja albo nieznany czas akcji.
+    for row in (
+        change(161, B, "light.slow"),
+        change(99, B, "light.slow"),
+        change(120, B, "light.other"),
+        change(120, B, "light.waited"),
+    ):
+        assert [len(effects) for effects in link(row)] in ([0, 1], [1, 0])
+    # Akcja włącza, a encja się wyłączyła: to nie jej skutek.
+    off = Row(120, B, None, False, "state", "light.slow", "off")
+    assert link(off) == [[], [("light.slow", "off", "certain")]]
+    # Zmiana ze znaną przyczyną zostaje przy swojej przyczynie.
+    by_user = change(120, B, "light.slow", by_user=True)
+    assert link(by_user) == [[], [("light.slow", "on", "certain")]]
+
+
+def test_run_with_a_probable_effect_is_not_folded_into_a_series() -> None:
+    targets = {"automation.x": [Target("light.slow", "on", timedelta(0), True)]}
+    rows = [run(at, bytes([at]) * 16, trigger="time") for at in (10, 20, 30, 40)]
+    events = build_events([*rows, change(25, E_, "light.slow")], {}, targets)
+    assert [(event["repeat"], len(event["effects"])) for event in events] == [
+        (None, 0),
+        (None, 1),
+        (None, 0),
+        (None, 0),
+    ]
+
+
 def test_two_runs_are_not_a_series() -> None:
-    events = build_events([run(1, A), run(2, B)], {})
+    events = build_events([run(1, A), run(2, B)], {}, {})
     assert [event["repeat"] for event in events] == [None, None]
-
-
-@pytest.fixture
-async def connect(
-    recorder_mock: Any,
-    enable_custom_integrations: None,
-    hass: HomeAssistant,
-    hass_ws_client: Any,
-) -> Connect:
-    """Uruchom integrację; zwrócona funkcja loguje do API podanym tokenem."""
-    entry = MockConfigEntry(domain=DOMAIN)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-
-    async def _connect(token: str) -> Callable[..., Awaitable[dict[str, Any]]]:
-        client = await hass_ws_client(hass, token)
-
-        async def call(**message: Any) -> dict[str, Any]:
-            await hass.async_block_till_done()
-            await get_instance(hass).async_block_till_done()
-            await client.send_json_auto_id(message)
-            return await client.receive_json()
-
-        return call
-
-    return _connect
 
 
 def today() -> str:
@@ -313,6 +337,7 @@ async def test_run_started_before_the_window_keeps_its_source(
         window_start,
         window_start + timedelta(hours=1),
         frozenset(DEFAULT_DOMAINS),
+        {},
     )
     assert event["source"] == "automation.slow"
     assert event["start"] < window_start

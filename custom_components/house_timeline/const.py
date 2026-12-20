@@ -4,6 +4,11 @@ DOMAIN = "house_timeline"
 
 CARD_URL = "/house_timeline/house-timeline-card.js"
 
+# Tyle pełnych dni po dzisiejszym obejmuje prognoza na osi i w kalendarzu.
+HORIZON_DAYS = 14
+# Tyle dni trzymamy migawki prognozy do porównania planu z wykonaniem.
+SNAPSHOT_DAYS = 14
+
 CONF_DOMAINS = "domains"
 # Domeny, których zmiany stanu trafiają na oś. Reszta to szum (czujniki, liczniki).
 DEFAULT_DOMAINS = [

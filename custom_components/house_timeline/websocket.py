@@ -15,11 +15,15 @@ from homeassistant.components import websocket_api
 from homeassistant.components.recorder import get_instance
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.sun import get_astral_observer
 from homeassistant.util import dt as dt_util
 from sqlalchemy.exc import SQLAlchemyError
 
 from .const import CONF_DOMAINS, DEFAULT_DOMAINS, DOMAIN
-from .history import TimelineEvent, read_day
+from .forecast import Plan, forecast_day, horizon
+from .history import read_day
+from .model import TimelineEvent
+from .sources import async_read
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,31 +41,57 @@ def async_setup(hass: HomeAssistant) -> None:
 async def ws_day(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Zwróć zdarzenia jednego dnia w strefie czasowej HA."""
+    """Zwróć zdarzenia jednego dnia w strefie czasowej HA.
+
+    Przeszłość pochodzi z recordera, przyszłość z prognozy. Gdy jedna z części
+    zawiedzie, druga działa dalej, a `unavailable` mówi karcie, czego brakuje.
+    """
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not entries or "recorder" not in hass.config.components:
+    if not entries:
         connection.send_error(
-            msg["id"], websocket_api.ERR_NOT_FOUND, "History is not available"
+            msg["id"], websocket_api.ERR_NOT_FOUND, "House Timeline is not set up"
         )
         return
     start = dt_util.start_of_local_day(msg["date"])
     end = dt_util.start_of_local_day(msg["date"] + timedelta(days=1))
+    now = dt_util.utcnow()
     domains = frozenset(entries[0].options.get(CONF_DOMAINS, DEFAULT_DOMAINS))
+    events: list[TimelineEvent] = []
+    unavailable: list[str] = []
+
+    plans: list[Plan] = []
     try:
-        events = await get_instance(hass).async_add_executor_job(
-            read_day, hass, start, end, domains
-        )
-    except SQLAlchemyError:
-        # Schemat recordera to wnętrze HA: po jego zmianie historia ma zgasnąć
-        # z czytelnym komunikatem, a nie zabrać ze sobą reszty karty.
-        _LOGGER.exception("Reading the recorder failed")
-        connection.send_error(
-            msg["id"], websocket_api.ERR_UNKNOWN_ERROR, "History is not available"
-        )
-        return
+        plans = await async_read(hass, domains)
+    except Exception:  # wnętrze HA mogło się zmienić, a historia ma działać dalej
+        _LOGGER.exception("Reading the automation configuration failed")
+        unavailable.append("forecast")
+
+    if start < now:
+        targets = {plan.entity_id: plan.targets for plan in plans}
+        if "recorder" not in hass.config.components:
+            unavailable.append("history")
+        else:
+            try:
+                events += await get_instance(hass).async_add_executor_job(
+                    read_day, hass, start, end, domains, targets
+                )
+            except SQLAlchemyError:
+                # Schemat recordera to wnętrze HA: po jego zmianie historia ma
+                # zgasnąć z czytelnym komunikatem, a nie zabrać ze sobą prognozy.
+                _LOGGER.exception("Reading the recorder failed")
+                unavailable.append("history")
+
+    if now < end and start < horizon(now):
+        events += forecast_day(plans, max(start, now), end, get_astral_observer(hass))
+
     connection.send_result(
         msg["id"],
-        {"start": start, "end": end, "events": _visible(events, connection.user)},
+        {
+            "start": start,
+            "end": end,
+            "events": _visible(events, connection.user),
+            "unavailable": unavailable,
+        },
     )
 
 
@@ -91,4 +121,11 @@ def _visible(events: list[TimelineEvent], user: User) -> list[TimelineEvent]:
         if cause["event_id"] not in ids:
             cause = {**cause, "event_id": None}
         event["cause"] = cause
+        if event["reason"]:
+            event["reason"] = {
+                "conditions": [
+                    {**item, "entities": [e for e in item["entities"] if can_read(e)]}
+                    for item in event["reason"]["conditions"]
+                ]
+            }
     return shown

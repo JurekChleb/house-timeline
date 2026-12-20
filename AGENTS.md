@@ -75,7 +75,11 @@ uv run pytest -q
 - The websocket API works without admin rights, so it never returns action data, templates,
   variables, raw configuration or user names.
 - Access to HA internals (`hass.data`, recorder tables) stays in `sources.py` and
-  `history.py`. The recorder is read-only for us.
+  `history.py`. The recorder is read-only for us, and so is the configuration HA holds:
+  HA's validators rename keys in the dict they are given, so they get a copy of
+  `raw_config`.
+- `forecast.py` never touches `hass`. It computes occurrences with the functions HA itself
+  uses; `tests/test_forecast_matches_ha.py` compares the result with a real HA run.
 - `tests/test_ha_contract.py` checks HA core, not our code. A failure there means an
   assumption in `PLAN.md` no longer holds: update the plan, do not relax the test.
 - Datetimes are timezone-aware. Step through occurrences in UTC; stepping in local time

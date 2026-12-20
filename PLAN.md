@@ -1,6 +1,6 @@
 # House Timeline – plan wdrożenia
 
-Stan na 2026-12-19. Etap 0 wykonany. Etap 1 napisany i sprawdzony na danych przykładowych, czeka na odbiór na danych właściciela.
+Stan na 2026-12-20. Etap 0 wykonany. Etapy 1 i 2 napisane i sprawdzone na danych przykładowych, czekają na odbiór na danych właściciela.
 
 **Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
 „🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
@@ -30,7 +30,7 @@ Oznaczenia: **[F]** fakt ze źródłem, **[W]** wniosek, **[Z]** założenie nie
 | 1c | Logbook/historia wystarczą do grupowania przez context | ❌ **[F]** 🧪 Wiersz zmiany stanu ma tylko `state`, `entity_id`, `when` i opis **jednego** poziomu przyczyny. Publiczne `recorder.history` zwraca stany z pustym contextem. Tabele `states`/`events` mają `context_id_bin`, `context_parent_id_bin`, `context_user_id_bin`. | [processor.py#L382-L391][lb-row], [recorder/models/state.py#L60][lazy], [db_schema.py#L448][dbs] | **K1** |
 | 2a | Da się legalnie odczytać konfigurację automatyzacji | ⚠️ **[F]** 🧪 Nie ma udokumentowanego API dla integracji. Jest atrybut `raw_config` encji, dostępny przez `hass.data["automation"].get_entity(...)`. Dla blueprintów zawiera konfigurację **po** podstawieniu wartości. Skrypty analogicznie (`hass.data["script"]`). | [entity.py#L302][raw], [config.py#L227-L231][bp] | Jeden punkt styku, w jednym module |
 | 2b | Stabilność między wersjami | ✅ **[F]** `raw_config` i klucz `"automation"` są obecne w każdej z 8 sprawdzonych wersji: 2024.1, 2025.1, 2026.1, 2026.6, 2026.8, 2026.9, 2026.11, 2026.12. Klasa encji zmieniła jednak plik (od 2026.11 `entity.py`), więc **nie importujemy klas, czytamy `hass.data`**. | porównanie tagów | Ryzyko średnie, opanowane |
-| 2c | Format `raw_config` jest jednolity | ❌ **[F]** 🧪 To tekst od użytkownika: `trigger`/`triggers`, `platform`/`trigger`, `"07:00"` jako string. Normalizują go `cv.TRIGGER_SCHEMA` i `async_validate_trigger_config`. | [helpers/trigger/\_\_init\_\_.py#L504][val] | Prognoza zawsze pracuje na konfiguracji znormalizowanej przez HA, bez własnego parsera wariantów |
+| 2c | Format `raw_config` jest jednolity | ❌ **[F]** 🧪 To tekst od użytkownika: `trigger`/`triggers`, `platform`/`trigger`, `"07:00"` jako string. Całość (wyzwalacze, warunki, akcje) normalizuje `automation.config.async_validate_config_item`, czyli walidator edytora automatyzacji; skrypty mają odpowiednik w `script.config`. Walidator **zmienia nazwy kluczy w przekazanym słowniku**, więc dostaje kopię. Błąd zgłasza jako `vol.Invalid` (2026.10) albo `ValidationErrors`, podklasę `HomeAssistantError` (2026.12). | [automation/config.py#L395-L441][val-item], [script/config.py#L345][val-script] | Prognoza zawsze pracuje na konfiguracji znormalizowanej przez HA, bez własnego parsera wariantów |
 | 3 | Purpose-specific triggers: format i przewidywalność | ✅ **[F]** Domyślne od 2026.7. Format: `trigger: <domena>.<nazwa>`, `target:`, `options:`. Wyzwalacze ma 52 integracji, z czego przewidywalne w czasie są tylko `sun.*`, `schedule.*`, `calendar.*` i część `timer.*` (pkt 3). `sun.*` są w 2026.7, nie ma ich w 2026.6. | [ogłoszenie 2026.7][rel7], [sun/trigger.py][sun-tr], [schedule/trigger.py#L37-L40][sch-tr] | Nieznany typ = „nieprzewidywalny”. Nowy wyzwalacz HA nigdy nie da fałszywej pewności |
 | 4 | Co zwraca `schedule.get_schedule` | ✅ **[F]** 🧪 Tygodniowy wzorzec, nie daty: `{encja: {monday: [{from, to, data?}], …}}`, zawsze 7 kluczy. W Pythonie `from`/`to` to `datetime.time`, a koniec dnia to `23:59:59.999999`. Akcja nie wymaga admina. | [schedule/entity.py#L97-L99][sch-get], [services.py#L56-L61][sch-svc] | Publiczne API, używamy wprost. Daty rozwijamy sami |
 | 5 | Atrybuty scheduler-component (**poza zakresem**, decyzja D2) | ⚠️ **[F]** Atrybuty: `weekdays`, `timeslots`, `entities`, `actions`, `current_slot`, `next_slot`, `next_trigger`, `tags`. `actions` ma **tylko pierwszą akcję każdego slotu**. Brakuje warunków i dat początku/końca. Pełne dane daje wewnętrzne `coordinator.async_get_schedules()`. | [switch.py#L382-L435][sc-attr], [\_\_init\_\_.py#L283-L292][sc-get] (v3.3.9) | Brak, źródło usunięte z zakresu |
@@ -63,8 +63,9 @@ Jedno repozytorium i jedna instalacja HACS. Kartę serwuje integracja, więc nie
 
 ```
 custom_components/house_timeline/
-  __init__.py      start, koordynator (odświeżanie prognozy), rejestracja karty
+  __init__.py      start, migawka dnia, rejestracja karty
   config_flow.py   ustawienia w UI
+  model.py         model zdarzenia na osi, wspólny dla historii i prognozy
   sources.py       JEDYNE miejsce czytania wnętrza HA: konfiguracje, traces
   forecast.py      silnik prognozy: czyste funkcje, bez hass
   history.py       zapytania do recordera i składanie łańcuchów
@@ -74,31 +75,35 @@ custom_components/house_timeline/
   www/house-timeline-card.js
 ```
 
-Rozdział `sources.py` / `forecast.py` nie jest warstwą na zapas. Dzięki niemu silnik testuje się bez uruchamiania HA,
-a po aktualizacji HA psuje się najwyżej jeden plik.
+Rozdział `sources.py` / `forecast.py` nie jest warstwą na zapas. `sources.py` tłumaczy konfigurację HA na własny, mały opis
+(wzorzec zegara, chwila, zdarzenie słoneczne, drzewo warunków, cele akcji), a `forecast.py` liczy z niego wystąpienia.
+Dzięki temu silnik testuje się bez uruchamiania HA, a po aktualizacji HA psuje się najwyżej jeden plik.
 
 ### 2.2 Przepływ danych
 
 ```
 raw_config, schedule.get_schedule, kalendarze, timery, workday
-      └─ sources.py ─ forecast.py ─ koordynator (pamięć) ─┬─ calendar.house_timeline
-                                          │               │
-                                  migawka dnia (Store)    ├─ websocket house_timeline/day ─ karta
-                                                          │
+      └─ sources.py ─ forecast.py (na żądanie) ───────────┬─ calendar.house_timeline
+                 │                        │               │
+       cele akcji │               migawka dnia (Store)    ├─ websocket house_timeline/day ─ karta
+                 ▼                                        │
 recorder (states, events) ─────────── history.py ─────────┘
 traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ recorder
 ```
 
-- **Prognoza** jest przeliczana po: `automation_reloaded`, zmianie stanu encji użytej w wyzwalaczu lub warunku,
-  zmianie konfiguracji HA (strefa, położenie) i co 15 minut. Zmiany z krótkiego okresu łączymy w jedno przeliczenie.
-  Cykl 15 minut jest konieczny: edycja przyszłego bloku `schedule.*` może nie zmienić stanu encji, a przeładowanie skryptów
-  nie wysyła zdarzenia **[F]**.
+- **Prognoza** jest liczona na żądanie (karta, kalendarz, migawka), zawsze z bieżącej konfiguracji i bieżących wartości encji.
+  Nie ma koordynatora ani cyklu odświeżania. Jedyny kosztowny krok to walidacja konfiguracji, więc jej wynik jest pamiętany
+  razem z obiektem `raw_config`. HA tworzy nowy obiekt przy każdej zmianie automatyzacji lub skryptu 🧪, więc pamięć unieważnia się
+  sama, także po przeładowaniu skryptów, które nie wysyła zdarzenia **[F]**. Pierwotny plan (przeliczanie po zdarzeniach i co 15 minut)
+  odpadł jako bardziej złożony i mniej dokładny.
 - **Historia** czyta recorder wyłącznie na żądanie, dla jednego dnia i encji z białej listy. Zapytania korzystają z indeksów
   (encja + czas, typ zdarzenia + czas). Początek przebiegu i jego przyczynę sprzed północy znajdujemy po `context_id`, bez poszerzania okna.
 - **Pominięcia:** co 60 s odczyt traces z pamięci (bez dysku i bazy). Nowe pominięcia tej samej automatyzacji z tym samym powodem
   łączymy w jedno zdarzenie z licznikiem. Przy 5 traces licznik jest dolnym ograniczeniem i karta pokazuje wtedy „co najmniej 5”.
 - **Migawka:** tuż po północy prognoza bieżącego dnia trafia do `helpers.storage.Store` i jest trzymana 14 dni. Bez niej porównanie
   „plan vs wykonanie” liczyłoby przeszłość z dzisiejszej konfiguracji i dawałoby fałszywe wyniki po każdej edycji.
+  Gdy HA nie działał o północy albo integracja jest nowa, migawka powstaje po starcie i obejmuje dzień od tej chwili (pole `from`).
+  Zapisanego dnia nie nadpisujemy. Plik znika razem z integracją.
 
 ### 2.3 Model zdarzenia na osi
 
@@ -109,12 +114,12 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
 | `end` | datetime / brak | np. blok harmonogramu |
 | `source` | str | encja źródłowa: automatyzacja, skrypt, schedule, timer, kalendarz |
 | `name` | str | nazwa przyjazna |
-| `status` | enum | `executed`, `skipped`, `planned`, `conditional` |
-| `conflict` | lista `id` | z czym koliduje, pusta = brak |
+| `status` | enum | `executed`, `planned`, `conditional`; `skipped` dojdzie w etapie 3 |
+| `conflict` | lista `id` | z czym koliduje, pusta = brak (etap 4) |
 | `cause` | obiekt | `kind`: `user` / `automation` / `time` / `sun` / `state` / `unknown`, oraz `entity_id`, `event_id` rodzica i `description` (opis wyzwalacza z HA) |
-| `effects` | lista | `{entity_id, state, at, link}`, gdzie `link` = `certain` / `probable` |
-| `reason` | obiekt / brak | powód pominięcia albo lista niepewnych warunków |
-| `repeat` | obiekt / brak | `{count}` dla zwiniętych powtórzeń, w prognozie także `every_s` |
+| `effects` | lista | `{entity_id, state, at, link}`, gdzie `link` = `certain` / `probable`. W historii `probable` to powiązanie z pkt 2.4.3, w prognozie skutek zależny od przebiegu akcji. W prognozie `state` i `at` bywają puste |
+| `reason` | obiekt / brak | `{conditions: [{kind, entities}]}`: warunki, których nie da się ocenić. Powód pominięcia dojdzie w etapie 3 |
+| `repeat` | obiekt / brak | `{count, every_s}` dla serii zwiniętej w jeden wpis. `count` jest puste dla serii gęstszej niż co minutę |
 
 **Dlaczego konflikt nie jest statusem (K5):** konflikt może dotyczyć zdarzenia zaplanowanego i warunkowego. Jako status zasłoniłby
 informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
@@ -125,31 +130,44 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
    działanie użytkownika. Grupy łączy `parent_id`.
 2. **Ręczne** = context lub jego przodek ma `user_id`, a po drodze nie ma automatyzacji. **Nieznane** = brak rodzica, użytkownika
    i automatyzacji (np. przycisk na urządzeniu, zmiana z Homey). Nie nazywamy tego ręcznym, bo tego nie wiemy.
-3. **Powiązanie prawdopodobne:** zmiana encji bez przyczyny, będącej celem akcji danej automatyzacji, w ciągu 60 s od akcji.
-   Karta oznacza je innym stylem. Próg 60 s jest **[Z]**. Reguła wchodzi w etapie 2, bo wymaga listy celów akcji, którą buduje prognoza.
+3. **Powiązanie prawdopodobne:** zmiana encji bez przyczyny, będącej celem akcji danej automatyzacji, najwyżej 60 s po spodziewanej
+   chwili tej akcji (uruchomienie plus stałe `delay` przed akcją). Stan musi się zgadzać: akcja włączająca nie tłumaczy wyłączenia.
+   Akcji po `wait_*` nie łączymy, bo jej czasu nie znamy. Karta oznacza takie skutki słowem „prawdopodobnie”. Próg 60 s jest **[Z]**.
+   Łączenie następuje przed zwijaniem serii, więc uruchomienie z prawdopodobnym skutkiem nie znika w serii.
    W historii zwijamy tylko serie co najmniej 3 uruchomień, które niczego nie zmieniły.
 4. Filtr szumu: domeny `light, switch, cover, climate, fan, lock, media_player, vacuum, valve, humidifier, input_*, timer,
    alarm_control_panel, scene`, do zmiany w ustawieniach. Encje wykluczone z recordera nie pojawią się wcale.
 
 ### 2.5 Reguły prognozy
 
-1. Każde wystąpienie liczymy tymi samymi funkcjami co HA: `dt_util.find_next_time_expression_time` i `helpers.sun`.
+1. Każde wystąpienie liczymy tymi samymi funkcjami co HA: [`dt_util.find_next_time_expression_time`][dt-next]
+   i [`helpers.sun.get_observer_astral_event_next`][sun-next].
 2. Kolejne wystąpienia szukamy, **przesuwając czas w UTC**. 🧪 Przesuwanie czasu lokalnego zapętla się przy jesiennej zmianie czasu.
 3. Warunki oceniamy trójwartościowo: prawda / fałsz / nieznane, z regułami AND, OR, NOT. Prawda → `planned`, nieznane → `conditional`,
-   fałsz → wystąpienie znika z prognozy.
+   fałsz → wystąpienie znika z prognozy. 🧪 Oceniamy milisekundę po czasie wyzwalacza, bo HA uruchamia akcję ułamek sekundy
+   po nim: warunek „przed zachodem” przy wyzwalaczu „o zachodzie” jest już niespełniony.
 4. Wyłączona automatyzacja nie trafia do prognozy.
-5. Akcje: cele rozwija `helpers.target` (obszary, piętra, etykiety, wykluczenia). Stały `delay` przesuwa skutek. Po `wait_*` czas skutku
-   jest nieznany. Skutki w `choose` / `if` i z szablonów są warunkowe. Wywołania skryptów rozwijamy rekurencyjnie do 5 poziomów.
+5. Akcje: cele rozwija `helpers.target` (obszary, piętra, etykiety), ograniczone do domeny usługi i do obserwowanych domen. Stały `delay`
+   przesuwa skutek. Po `wait_*` i po `delay` z szablonu czas skutku jest nieznany. Skutki w `choose`, `if` i `repeat` oraz wszystko
+   po kroku-warunku albo po gałęzi ze `stop` jest niepewne. Akcji i celów z szablonu nie zgadujemy. Wywołania skryptów rozwijamy do 5 poziomów:
+   wywołanie wprost czeka na koniec skryptu, `script.turn_on` nie czeka. Stan podajemy tylko dla `turn_on` / `turn_off` w domenach,
+   w których oznaczają „on” / „off”.
 6. Konflikt: dwa różne źródła nadają tej samej encji przeciwny stan w ciągu 10 minut (próg w ustawieniach).
-7. `time_pattern` i inne gęste serie zwijamy do jednego wpisu z `repeat`. Bez tego wzorzec co minutę dałby 20 160 wpisów na 14 dni.
+7. Serię z odstępem krótszym niż godzina zwijamy do jednego wpisu z `repeat` na każdy ciągły odcinek, w którym warunki ją dopuszczają.
+   Bez tego wzorzec co minutę dałby 20 160 wpisów na 14 dni. Serii gęstszej niż co minutę (ponad 1500 uruchomień na dobę) nie rozwijamy
+   wcale: jest jednym wpisem bez liczby uruchomień, a każdy warunek czyni ją warunkową.
+8. Horyzont: dziś i 14 pełnych dni. Wartości z encji (`input_datetime`, czujnik czasu) bierzemy z chwili liczenia.
 
 ### 2.6 API i bezpieczeństwo (K4)
 
-- Jedna komenda `house_timeline/day {date}`. Zwraca zdarzenia dnia i przedziały włączenia per encja. Nie wymaga admina.
+- Jedna komenda `house_timeline/day {date}`. Zwraca zdarzenia dnia: przeszłość z recordera, a od „teraz” prognozę. Przedziały włączenia
+  per encja dojdą w etapie 4. Nie wymaga admina. Pole `unavailable` wymienia część, której nie udało się policzyć (`history`, `forecast`),
+  a druga działa dalej.
 - Odpowiedź nigdy nie zawiera: danych akcji, treści szablonów, zmiennych, surowej konfiguracji, nazw użytkowników.
-- Encje bez prawa odczytu dla danego użytkownika są usuwane z odpowiedzi.
-- W encji kalendarza zdarzenia warunkowe mają tytuł zaczynający się od „Warunkowo:”, bo natywna karta nie zna naszych statusów.
-  Serie gęstsze niż co godzinę nie trafiają do kalendarza. Własny kalendarz jest wykluczony ze źródeł prognozy.
+- Encje bez prawa odczytu dla danego użytkownika są usuwane z odpowiedzi, także z listy niepewnych warunków.
+- W encji kalendarza zdarzenia warunkowe mają tytuł zaczynający się od „Warunkowo:” („Conditional:” poza językiem polskim),
+  bo natywna karta nie zna naszych statusów. Kalendarz pokazuje samą nazwę automatyzacji, od „teraz” do końca horyzontu.
+  Serie gęstsze niż co godzinę do niego nie trafiają. Własny kalendarz będzie wykluczony ze źródeł prognozy (etap 5).
 
 ### 2.7 Karta
 
@@ -166,29 +184,30 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
 
 | Wyzwalacz | Klasa | Uwagi |
 |---|---|---|
-| `time` ze stałą godziną, także z `weekday` | przewidywalny | |
-| `time` z `input_datetime` | przewidywalny* | *przy obecnej wartości. Z datą: jednorazowy |
-| `time` z czujnikiem timestamp i `offset` | przewidywalny* | tylko najbliższe wystąpienie |
+| `time` ze stałą godziną, także z `weekday` | przewidywalny | ✅ etap 2 |
+| `time` z `input_datetime` | przewidywalny* | ✅ etap 2. *przy obecnej wartości. Z datą: jednorazowy |
+| `time` z czujnikiem timestamp i `offset` | przewidywalny* | ✅ etap 2. Tylko najbliższe wystąpienie |
 | `time` z szablonem | nieprzewidywalny | w MVP nie renderujemy szablonów |
-| `time_pattern` | przewidywalny | zwijany do serii |
-| `sun` (wschód/zachód, `offset`) oraz `sun.sunrise`, `sunset`, `dawn`, `dusk`, `solar_noon`, `solar_midnight` | przewidywalny | |
-| `sun.golden_hour_*`, `sun.blue_hour_*` | przewidywalny | są w 2026.9, nie ma ich w 2026.8 |
+| `time_pattern` | przewidywalny | ✅ etap 2. Zwijany do serii |
+| `sun` (wschód/zachód, `offset`) oraz `sun.sunrise`, `sunset`, `dawn`, `dusk`, `solar_noon`, `solar_midnight` | przewidywalny | ✅ etap 2 |
+| `sun.golden_hour_*`, `sun.blue_hour_*` | przewidywalny | ✅ etap 2. Są w 2026.9, nie ma ich w 2026.8 |
 | `sun.elevation_crossed_threshold`, `sun.elevation_changed`, dzień/noc polarna | nieprzewidywalny | poza MVP, patrz rozszerzenia |
 | `schedule.block_started`, `block_ended`, `state` na `schedule.*` | przewidywalny | `for` przesuwa czas, ale zdarzenie staje się warunkowe |
 | `calendar` i `calendar.event_started/ended` z `offset` | przewidywalny* | *kalendarz może się zmienić, HA odczytuje go co 15 minut |
 | `timer.finished`, `timer.remaining_time_reached` | warunkowy | tylko gdy timer działa, jedno wystąpienie |
-| `state`, `numeric_state`, `template`, `event`, `mqtt`, `webhook`, `zone`, `device`, `tag`, `homeassistant` i pozostałe purpose-specific | nieprzewidywalny | lista „może zadziałać w każdej chwili”, bez miejsca na osi |
+| `state`, `numeric_state`, `template`, `event`, `mqtt`, `webhook`, `zone`, `device`, `tag`, `homeassistant` i pozostałe purpose-specific | nieprzewidywalny | bez miejsca na osi. Lista „może zadziałać w każdej chwili” w karcie jest do zrobienia w etapie 4 |
 
 ### 3.2 Warunki
 
 | Warunek | Ocena dla przyszłej chwili |
 |---|---|
-| `time` (od/do, `weekday`) ze stałymi godzinami | pewna |
-| `time` z encją | pewna przy obecnej wartości encji |
-| `sun` i `sun.is_up`, `is_set`, `is_night` | pewna |
-| `schedule.is_on` / `is_off`, `state` na `schedule.*`, bez `for` | pewna |
-| `state` na czujniku workday | pewna, przez `workday.check_date` |
-| `state`, `numeric_state`, `template`, `zone`, `device`, `trigger`, cokolwiek z `for`, nieznane typy | nieznana → `conditional`. Obok podpowiedź „teraz spełniony / niespełniony” |
+| `time` (od/do, `weekday`) ze stałymi godzinami | pewna ✅ etap 2 |
+| `time` z encją | pewna przy obecnej wartości encji ✅ etap 2. Gdy encja nie podaje godziny: nieznana |
+| `sun` i `sun.is_up`, `is_set`, `is_night` | pewna ✅ etap 2 |
+| `schedule.is_on` / `is_off`, `state` na `schedule.*`, bez `for` | pewna, od etapu 5. Do tego czasu nieznana |
+| `state` na czujniku workday | pewna, przez `workday.check_date`, od etapu 5. Do tego czasu nieznana |
+| `state`, `numeric_state`, `template`, `zone`, `device`, `trigger`, cokolwiek z `for`, nieznane typy | nieznana → `conditional`, z listą warunków i ich encji. Podpowiedź „teraz spełniony / niespełniony” dojdzie w etapie 3 |
+| warunek wyłączony (`enabled: false`) | pomijany, jak w HA. Włączenie z szablonu: nieznana |
 | `and` / `or` / `not` | logika trójwartościowa z powyższych |
 
 ### 3.3 Zmiana czasu w Europe/Warsaw
@@ -219,11 +238,24 @@ Nie obejmuje Twoich przeglądów ani obserwacji na żywym HA, a to one wyznaczą
 - **Zostało do odbioru:** to samo porównanie i pomiar czasu na Twoim HA. Pola `conflict`, `reason` i `link` z pkt 2.3 dojdą w etapach, które je wypełniają.
 - **Ustawienia:** lista obserwowanych domen jest w opcjach integracji.
 
-### Etap 2 – prognoza czasu i słońca (ok. 20 min)
+### Etap 2 – prognoza czasu i słońca (napisany 2026-12-20, odbiór 7-dniowy na żywym HA otwarty)
 - **Zależności:** etap 0, karta z etapu 1.
 - **Kroki:** `sources.py`, `forecast.py` dla `time`, `time_pattern`, `sun.*`, warunki z pkt 3.2, rozwijanie celów, powiązania prawdopodobne w historii (pkt 2.4), encja kalendarza, migawka dnia.
 - **Odbiór:** po **7 dniach** pracy na żywym HA każde wystąpienie `time` i `sun` z migawki ma uruchomienie (±60 s) albo
   pominięcie ze znanym powodem. Żadne zdarzenie z nieznanym warunkiem nie ma statusu `planned`.
+- **Wynik w testach:** 19 automatyzacji (godziny, dni tygodnia, wzorce, `input_datetime` z przesunięciem, wschód, zachód, południe, zmierzch,
+  złota i niebieska godzina, warunki czasu i słońca, także przez północ) uruchomionych w HA 2026.10.4 z zegarem przesuwanym przez 7 dni,
+  w trzech tygodniach: zmiana czasu 28.03.2027, czerwiec bez nocy astronomicznej, zmiana czasu 31.10.2027. Lista uruchomień pokrywa się
+  z prognozą co do sekundy. Test wykrywa celowo zepsutą logikę (krok w czasie lokalnym, ocenę warunku dokładnie w chwili wyzwalacza).
+- **Wynik na danych przykładowych** (HA 2026.12.2 uruchomiony lokalnie, 8 automatyzacji, skrypt, konto bez admina): dziś 38 wpisów
+  (historia i prognoza na jednej osi), jutro 20, dzień +14 ma prognozę, dzień +15 już nie. Uruchomienia zależne od stanu encji są
+  warunkowe i podają warunek. Wartości z danych akcji nie ma w odpowiedzi. Odpowiedź API w 7 ms. Kalendarz zwraca wpisy kontu bez admina,
+  migawka dnia zapisała się po starcie. Karta sprawdzona na zrzutach: szerokość iPada i iPhone'a, motyw jasny i ciemny, widok jutra.
+- **Odstępstwa od pierwotnego planu:** prognoza na żądanie zamiast koordynatora (pkt 2.2). Warunki `schedule.*` i workday przechodzą do etapu 5
+  razem ze swoimi źródłami, a do tego czasu dają `conditional`. Podpowiedź „teraz spełniony / niespełniony” przechodzi do etapu 3,
+  lista automatyzacji nieprzewidywalnych do etapu 4.
+- **Zostało do odbioru:** 7 dni migawek na Twoim HA i porównanie ich z uruchomieniami. Porównanie zrobi etap 3 (plan vs wykonanie),
+  więc odbiór obu etapów wypada razem.
 
 ### Etap 3 – pominięcia i plan vs wykonanie (ok. 10 min)
 - **Zależności:** etapy 1 i 2.
@@ -257,6 +289,7 @@ Etapy 1 i 2 można prowadzić równolegle w osobnych gałęziach, jeśli najpier
    przełom roku, 29.02.2028, bloki do 24:00, okna przez północ, `offset` zmieniający dzień, logika trójwartościowa.
 2. **Test zgodności z HA:** te same wyzwalacze uruchamiamy w prawdziwym HA z przesuwanym zegarem na 7 dni i porównujemy listę
    uruchomień z prognozą. To główny dowód pierwszego kryterium odbioru, bo nie opiera się na naszym rozumieniu reguł.
+   Jest w `tests/test_forecast_matches_ha.py`.
 3. **Testy styku z HA:** context, `raw_config`, traces, kolumny recordera, uprawnienia. Uruchamiane w CI na najstarszej i najnowszej
    obsługiwanej wersji. Po nowej wersji HA to one pierwsze pokażą, co się zepsuło.
 4. **Bezpieczeństwo:** konto bez admina, automatyzacja z kodem alarmu w danych akcji, sprawdzenie, że kodu nie ma nigdzie w odpowiedzi.
@@ -273,7 +306,7 @@ przy podnoszeniu wersji pakietu testowego trzeba podnieść obie.
 |---|---|---|---|
 | Tabele recordera (`db_schema`) | **wysoka** | zmiana schematu psuje historię | jeden moduł, tylko odczyt, test w CI. Przy błędzie karta pokazuje „historia niedostępna”, a prognoza działa dalej |
 | `hass.data["trace"]` | **wysoka** | struktura zmieniła się już w 2026.8 | obsługujemy tylko układ od 2026.8 (minimum to 2026.10), przy błędzie znikają tylko powody pominięć |
-| `hass.data["automation"]` i `raw_config` | średnia | zmiana nazwy zatrzymuje prognozę | niezmienne od co najmniej 2024.1, jeden moduł, zgłoszenie w „Naprawach” HA |
+| `hass.data["automation"]`, `raw_config` i walidatory `async_validate_config_item` | średnia | zmiana nazwy zatrzymuje prognozę | `raw_config` niezmienne od co najmniej 2024.1, jeden moduł, test w CI. Przy błędzie karta pokazuje „prognoza niedostępna”, a historia działa dalej. Zgłoszenie w „Naprawach” HA: etap 6 |
 | Nowe wyzwalacze w HA | niska | brak w prognozie | nieznany = nieprzewidywalny, nigdy fałszywa pewność |
 | `add_extra_js_url` | niska | karta się nie ładuje | ręczne dodanie zasobu, opis w README |
 
@@ -327,6 +360,10 @@ Otwarte, nie blokują etapu 0:
 | `recorder.history` | context pusty |
 | `find_next_time_expression_time` dla 02:30 w dniach zmiany czasu | marzec: pominięte, październik: dwa razy. Krok w czasie lokalnym powtarza wynik bez końca, krok w UTC działa |
 | `raw_config` ze starą składnią | zwraca składnię użytkownika, konfiguracja po walidacji jest ujednolicona |
+| Przeładowanie zmienionej automatyzacji | encja dostaje nowy obiekt `raw_config` |
+| Walidator na `raw_config` bez kopii | zmienia w nim `trigger` na `triggers` i `action` na `actions` |
+| 19 automatyzacji `time` / `sun`, 7 dni, trzy tygodnie (dwa ze zmianą czasu) | uruchomienia zgodne z prognozą co do sekundy |
+| Wyzwalacz „o zachodzie” z warunkiem „przed zachodem” | nie uruchamia się nigdy; z warunkiem „po zachodzie” zawsze |
 
 Od etapu 0 scenariusze pilnuje `tests/test_ha_contract.py`, dodatkowo także utraty contextu po 5 s.
 
@@ -341,7 +378,10 @@ Nie uruchomiono: zachowania scheduler-component i blueprintów. Te wiersze opier
 [au-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/__init__.py#L212-L213
 [raw]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/entity.py#L302
 [bp]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/config.py#L227-L231
-[val]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/trigger/__init__.py#L504
+[val-item]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/automation/config.py#L395-L441
+[val-script]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/script/config.py#L345
+[sun-next]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/sun.py#L83
+[dt-next]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/util/dt.py#L484
 [rel7]: https://www.home-assistant.io/blog/2026/07/01/release-20267/
 [sun-tr]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/sun/trigger.py#L610
 [sch-tr]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/schedule/trigger.py#L37-L40

@@ -6,12 +6,17 @@ założenie projektu, a nie integracja.
 
 from datetime import datetime, time, timedelta
 from typing import Any
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+import voluptuous as vol
 from freezegun.api import FrozenDateTimeFactory
 from helpers import of_entity, on_event, setup_home, spin, turn_on
 from homeassistant.auth.models import User
+from homeassistant.components.automation.config import (
+    async_validate_config_item as validate_automation,
+)
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.components.recorder.db_schema import (
     EventData,
@@ -20,11 +25,12 @@ from homeassistant.components.recorder.db_schema import (
     States,
     StatesMeta,
 )
+from homeassistant.components.script.config import (
+    async_validate_config_item as validate_script,
+)
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.recorder import session_scope
-from homeassistant.helpers.trigger import async_validate_trigger_config
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import bytes_to_ulid
@@ -306,23 +312,61 @@ async def test_get_schedule_returns_weekly_pattern(hass: HomeAssistant) -> None:
 
 
 async def test_raw_config_needs_normalising(hass: HomeAssistant) -> None:
+    """raw_config ma kształt z pliku; sources.py normalizuje go walidatorem HA."""
     legacy = [
         {"platform": "time", "at": "07:00"},
         {"trigger": "sun", "event": "sunset", "offset": "-00:30:00"},
     ]
-    await setup_home(hass, [{"id": "x", "alias": "x", "trigger": legacy, "action": []}])
+    automation = {
+        "id": "x",
+        "alias": "x",
+        "trigger": legacy,
+        "condition": "{{ true }}",
+        "action": {"service": "light.turn_on", "entity_id": "light.a"},
+    }
+    await setup_home(hass, [automation])
 
     raw = hass.data["automation"].get_entity("automation.x").raw_config
     assert raw["trigger"] == legacy
 
-    time_trigger, sun_trigger = await async_validate_trigger_config(
-        hass, cv.TRIGGER_SCHEMA(raw["trigger"])
-    )
-    assert time_trigger["at"] == [time(7)]
+    # Ten sam walidator, którego używa edytor automatyzacji w HA.
+    config = await validate_automation(hass, "x", raw)
+    time_trigger, sun_trigger = config["triggers"]
+    assert time_trigger == {"platform": "time", "at": [time(7)]}
     assert sun_trigger["options"] == {
         "event": "sunset",
         "offset": timedelta(minutes=-30),
     }
+    assert [item["condition"] for item in config["conditions"]] == ["template"]
+    assert config["actions"] == [{"action": "light.turn_on", "entity_id": ["light.a"]}]
+
+    script = await validate_script(hass, "s", {"sequence": {"delay": 5}})
+    assert script["sequence"] == [{"delay": timedelta(seconds=5)}]
+
+    with pytest.raises(vol.Invalid):
+        await validate_automation(hass, "x", {**automation, "action": {"bad": 1}})
+
+    await hass.services.async_call(
+        "automation", "turn_off", {"entity_id": "automation.x"}, blocking=True
+    )
+
+
+async def test_changed_automation_gets_a_new_raw_config(hass: HomeAssistant) -> None:
+    """Pamięć walidacji w sources.py rozpoznaje zmianę po tożsamości raw_config."""
+
+    def config(at: str) -> dict[str, Any]:
+        item = {"id": "x", "alias": "x", "trigger": {"platform": "time", "at": at}}
+        return {"automation": [{**item, "action": []}]}
+
+    await setup_home(hass, config("07:00")["automation"])
+    before = hass.data["automation"].get_entity("automation.x").raw_config
+    with patch(
+        "homeassistant.config.load_yaml_config_file", return_value=config("08:00")
+    ):
+        await hass.services.async_call("automation", "reload", blocking=True)
+    after = hass.data["automation"].get_entity("automation.x").raw_config
+    assert after is not before
+    assert after["trigger"]["at"] == "08:00"
 
     await hass.services.async_call(
         "automation", "turn_off", {"entity_id": "automation.x"}, blocking=True

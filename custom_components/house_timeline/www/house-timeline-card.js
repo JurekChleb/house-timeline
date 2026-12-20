@@ -4,6 +4,7 @@ const TEXT = {
   pl: {
     today: "dziś",
     yesterday: "wczoraj",
+    tomorrow: "jutro",
     goToday: "Dziś",
     help: "Instrukcja",
     prev: "Poprzedni dzień",
@@ -11,8 +12,27 @@ const TEXT = {
     manual: "Ręcznie",
     unknown: "Bez znanej przyczyny",
     loading: "Wczytuję…",
-    empty: "Brak zapisanych zdarzeń w tym dniu.",
-    failed: "Nie udało się wczytać historii.",
+    empty: "Brak zdarzeń w tym dniu.",
+    failed: "Nie udało się wczytać osi czasu.",
+    noHistory: "Historia jest niedostępna. Widać tylko prognozę.",
+    noForecast: "Prognoza jest niedostępna. Widać tylko historię.",
+    planned: "zaplanowane",
+    conditional: "warunkowe",
+    dependsOn: "zależy od",
+    probable: "prawdopodobnie",
+    maybe: "zależnie od przebiegu",
+    condition: (kind) => `warunek „${kind}”`,
+    conditions: {
+      state: "stan",
+      numeric_state: "wartość",
+      template: "szablon",
+      time: "godzina",
+      trigger: "wyzwalacz",
+      zone: "strefa",
+      device: "urządzenie",
+    },
+    every: (span) => `co ${span}`,
+    series: (count, until) => `${count} razy, do ${until}`,
     cause: "Przyczyna",
     earlier: "wcześniej",
     noEffects: "bez zmian w obserwowanych urządzeniach",
@@ -29,17 +49,20 @@ const TEXT = {
     },
     helpText: [
       "Każdy wiersz to jedna automatyzacja lub skrypt. Znaczniki na osi pokazują, kiedy się uruchamiały. Liczba obok nazwy to liczba uruchomień w tym dniu.",
-      "Czerwona linia to „teraz”. Część osi na prawo od niej jest na razie pusta: prognoza pojawi się w kolejnej wersji.",
-      "Dotknij wiersza, aby zobaczyć godziny uruchomień, przyczynę każdego z nich i urządzenia, które zmieniły stan.",
+      "Czerwona linia to „teraz”. Na lewo od niej jest to, co się wydarzyło, na prawo prognoza na podstawie godzin i pozycji słońca. Liczba z plusem to uruchomienia, które dopiero nastąpią.",
+      "Pusty znacznik w ramce to uruchomienie zaplanowane. Ramka przerywana to uruchomienie warunkowe: zależy od stanu, którego nie da się przewidzieć, więc może się nie wydarzyć.",
+      "Automatyzacje wyzwalane zmianą stanu, a nie zegarem, nie mają prognozy. Pojawiają się na osi dopiero po uruchomieniu.",
+      "Dotknij wiersza, aby zobaczyć godziny uruchomień, przyczynę każdego z nich i urządzenia, które zmieniły stan. „Prawdopodobnie” przy urządzeniu znaczy, że zmieniło stan tuż po akcji, która w nie celowała, ale Home Assistant nie zapisał związku.",
       "Dotknij podkreślonej przyczyny, aby przejść do zdarzenia, które ją wywołało.",
       "„Ręcznie” to zmiany wywołane przez użytkownika. „Bez znanej przyczyny” to zmiany, dla których Home Assistant nie zapisał źródła, na przykład przycisk na urządzeniu albo inny system.",
-      "Prążkowany znacznik to seria uruchomień, które niczego nie zmieniły, zwinięta w jeden wpis.",
-      "Strzałki zmieniają dzień. Historia sięga tak daleko, jak rejestrator (recorder) Home Assistanta.",
+      "Prążkowany znacznik to seria zwinięta w jeden wpis: w przeszłości uruchomienia, które niczego nie zmieniły, w prognozie uruchomienia częstsze niż co godzinę.",
+      "Strzałki zmieniają dzień. Historia sięga tak daleko, jak rejestrator (recorder) Home Assistanta, a prognoza 14 dni naprzód.",
     ],
   },
   en: {
     today: "today",
     yesterday: "yesterday",
+    tomorrow: "tomorrow",
     goToday: "Today",
     help: "Guide",
     prev: "Previous day",
@@ -47,8 +70,27 @@ const TEXT = {
     manual: "Manual",
     unknown: "No known cause",
     loading: "Loading…",
-    empty: "No recorded events on this day.",
-    failed: "Could not load the history.",
+    empty: "No events on this day.",
+    failed: "Could not load the timeline.",
+    noHistory: "History is not available. Only the forecast is shown.",
+    noForecast: "The forecast is not available. Only the history is shown.",
+    planned: "planned",
+    conditional: "conditional",
+    dependsOn: "depends on",
+    probable: "probably",
+    maybe: "depending on the run",
+    condition: (kind) => `condition “${kind}”`,
+    conditions: {
+      state: "state",
+      numeric_state: "value",
+      template: "template",
+      time: "time",
+      trigger: "trigger",
+      zone: "zone",
+      device: "device",
+    },
+    every: (span) => `every ${span}`,
+    series: (count, until) => `${count} times, until ${until}`,
     cause: "Cause",
     earlier: "earlier",
     noEffects: "no changes in tracked devices",
@@ -65,15 +107,20 @@ const TEXT = {
     },
     helpText: [
       "Each row is one automation or script. Marks on the axis show when it ran. The number next to the name is the number of runs that day.",
-      "The red line is “now”. The part of the axis to its right is empty for now: the forecast arrives in the next version.",
-      "Tap a row to see the run times, the cause of each run and the devices that changed state.",
+      "The red line is “now”. To its left is what happened, to its right the forecast based on clock times and the position of the sun. A number with a plus is the runs still to come.",
+      "An empty framed mark is a planned run. A dashed frame is a conditional run: it depends on a state that cannot be predicted, so it may not happen.",
+      "Automations triggered by a state change, not by the clock, have no forecast. They appear on the axis only after they run.",
+      "Tap a row to see the run times, the cause of each run and the devices that changed state. “Probably” next to a device means it changed state right after an action aimed at it, but Home Assistant recorded no link.",
       "Tap an underlined cause to jump to the event that triggered it.",
       "“Manual” are changes made by a user. “No known cause” are changes for which Home Assistant recorded no source, for example a button on the device or another system.",
-      "A striped mark is a series of runs that changed nothing, folded into one entry.",
-      "The arrows change the day. History goes back as far as the Home Assistant recorder.",
+      "A striped mark is a series folded into one entry: in the past, runs that changed nothing; in the forecast, runs less than an hour apart.",
+      "The arrows change the day. History goes back as far as the Home Assistant recorder, the forecast 14 days ahead.",
     ],
   },
 };
+
+/* Tyle dni naprzód sięga prognoza; ta sama wartość co HORIZON_DAYS w const.py. */
+const HORIZON_DAYS = 14;
 
 const STYLE = `
   :host { display: block; }
@@ -89,7 +136,8 @@ const STYLE = `
   .help li + li { margin-top: 6px; }
   .note { margin: 24px 0; text-align: center; color: var(--secondary-text-color); }
   .note small { display: block; margin-top: 4px; }
-  .axis, .row { display: grid; grid-template-columns: minmax(0, 30%) 3em minmax(0, 1fr); align-items: center; column-gap: 10px; width: 100%; }
+  .warn { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--secondary-background-color); color: var(--secondary-text-color); }
+  .axis, .row { display: grid; grid-template-columns: minmax(0, 30%) 4.5em minmax(0, 1fr); align-items: center; column-gap: 10px; width: 100%; }
   .scale { grid-column: 3; position: relative; height: 1.5em; font-size: 0.85em; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .scale span { position: absolute; transform: translateX(-50%); }
   .scale span:first-child { transform: none; }
@@ -101,6 +149,9 @@ const STYLE = `
     background-image: repeating-linear-gradient(to right, var(--divider-color) 0 1px, transparent 1px calc(300% / var(--hours))); }
   .mark { position: absolute; top: 5px; bottom: 5px; min-width: 5px; border-radius: 3px; background: var(--mark, var(--primary-color)); }
   .mark.rep { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 3px, transparent 3px 6px); }
+  .mark.planned, .mark.conditional { box-sizing: border-box; min-width: 9px; border: 2px solid var(--mark, var(--primary-color)); background: none; }
+  .mark.conditional { border-style: dashed; }
+  .mark.rep.planned, .mark.rep.conditional { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 1px, transparent 1px 6px); }
   .lane.user { --mark: var(--accent-color); }
   .lane.unknown { --mark: var(--secondary-text-color); }
   .future { position: absolute; top: 0; bottom: 0; right: 0; background: var(--card-background-color); opacity: 0.6; }
@@ -111,9 +162,10 @@ const STYLE = `
   .list time { font-variant-numeric: tabular-nums; font-weight: 500; }
   .list time small { display: block; font-weight: 400; color: var(--secondary-text-color); }
   .cause, .fx.none, .fx small { color: var(--secondary-text-color); }
+  .cause b { font-weight: 500; color: var(--primary-text-color); }
   .list a { color: var(--primary-color); }
   @container (max-width: 560px) {
-    .axis, .row { grid-template-columns: minmax(0, 1fr) 3em; }
+    .axis, .row { grid-template-columns: minmax(0, 1fr) 4.5em; }
     .scale, .track { grid-column: 1 / -1; }
     .scale .minor { display: none; }
   }
@@ -259,6 +311,13 @@ class HouseTimelineCard extends HTMLElement {
     return this._hass.states[entityId]?.attributes.friendly_name || entityId;
   }
 
+  /* "co 15 min", "co 2 h": odstęp serii w najkrótszym zapisie. */
+  _span(seconds) {
+    if (seconds % 3600 === 0) return `${seconds / 3600} h`;
+    if (seconds % 60 === 0) return `${seconds / 60} min`;
+    return `${seconds} s`;
+  }
+
   _state(effect) {
     const stateObj = this._hass.states[effect.entity_id];
     return stateObj && this._hass.formatEntityState
@@ -313,7 +372,9 @@ class HouseTimelineCard extends HTMLElement {
       timeZone: "UTC",
     }).format(new Date(`${date}T12:00:00Z`));
     const tag =
-      date === today ? t.today : date === this._shift(today, -1) ? t.yesterday : "";
+      { [today]: t.today, [this._shift(today, -1)]: t.yesterday, [this._shift(today, 1)]: t.tomorrow }[
+        date
+      ] || "";
 
     let body;
     let hours = 24;
@@ -326,10 +387,16 @@ class HouseTimelineCard extends HTMLElement {
       const span = Date.parse(this._data.end) - start;
       hours = Math.round(span / 3600000);
       const lanes = this._lanes();
-      body = lanes.length
-        ? this._axis(start, hours) +
-          lanes.map((lane) => this._lane(lane, start, span)).join("")
-        : `<p class="note">${esc(t.empty)}</p>`;
+      const missing = this._data.unavailable || [];
+      const warn =
+        (missing.includes("history") ? `<p class="warn">${esc(t.noHistory)}</p>` : "") +
+        (missing.includes("forecast") ? `<p class="warn">${esc(t.noForecast)}</p>` : "");
+      body =
+        warn +
+        (lanes.length
+          ? this._axis(start, hours) +
+            lanes.map((lane) => this._lane(lane, start, span)).join("")
+          : `<p class="note">${esc(t.empty)}</p>`);
     }
 
     return `<ha-card><div class="wrap" style="--hours:${hours}">
@@ -337,7 +404,7 @@ class HouseTimelineCard extends HTMLElement {
         <button class="arrow" data-nav="-1" aria-label="${esc(t.prev)}">‹</button>
         <div class="date">${esc(label)}${tag ? `<span>${esc(tag)}</span>` : ""}</div>
         <button class="arrow" data-nav="1" aria-label="${esc(t.next)}" ${
-          date >= today ? "disabled" : ""
+          date >= this._shift(today, HORIZON_DAYS) ? "disabled" : ""
         }>›</button>
         <button data-today ${date === today ? "disabled" : ""}>${esc(t.goToday)}</button>
         <button data-help aria-expanded="${this._help}">${esc(t.help)}</button>
@@ -381,6 +448,7 @@ class HouseTimelineCard extends HTMLElement {
           key,
           events: [],
           count: 0,
+          ahead: 0,
           kind: ev.source ? "" : key.slice(1),
           name: ev.source
             ? ev.name || this._name(ev.source)
@@ -391,7 +459,10 @@ class HouseTimelineCard extends HTMLElement {
       }
       const lane = lanes.get(key);
       lane.events.push(ev);
-      lane.count += ev.repeat?.count || 1;
+      // Seria gęstsza niż co minutę nie ma policzonych uruchomień.
+      const runs = ev.repeat ? ev.repeat.count : 1;
+      if (ev.status === "executed") lane.count += runs;
+      else lane.ahead = runs === null || lane.ahead === null ? null : lane.ahead + runs;
     }
     // Automatyzacje w kolejności pierwszego uruchomienia, na końcu zmiany bez źródła.
     const rank = { "": 0, user: 1, unknown: 2 };
@@ -406,14 +477,17 @@ class HouseTimelineCard extends HTMLElement {
       .map((ev) => {
         const left = at(ev.start);
         const width = ev.end ? at(ev.end) - left : 0;
-        return `<i class="mark${ev.repeat ? " rep" : ""}" style="left:${left}%;width:${width}%"></i>`;
+        const kind = ev.status === "executed" ? "" : ` ${ev.status}`;
+        return `<i class="mark${ev.repeat ? " rep" : ""}${kind}" style="left:${left}%;width:${width}%"></i>`;
       })
       .join("");
+    const ahead = lane.ahead === null ? "+…" : lane.ahead ? `+${lane.ahead}` : "";
+    const count = [lane.count || "", ahead].filter(Boolean).join(" ");
     return `<section class="lane ${lane.kind}">
       <button class="row" data-lane="${esc(lane.key)}" aria-expanded="${open}">
         <span class="name">${esc(lane.name)}</span>
-        <span class="count">${esc(lane.count)}</span>
-        <span class="track">${marks}<i class="future"></i><i class="now"></i></span>
+        <span class="count">${esc(count)}</span>
+        <span class="track"><i class="future"></i>${marks}<i class="now"></i></span>
       </button>
       ${
         open
@@ -433,24 +507,49 @@ class HouseTimelineCard extends HTMLElement {
     const cause = lane.kind
       ? ""
       : `<div class="cause">${esc(t.cause)}: ${this._cause(ev.cause)}</div>`;
-    const repeat = ev.repeat
-      ? `<div class="cause">${esc(t.times(ev.repeat.count, this._time(ev.end)))}</div>`
-      : "";
+    const done = ev.status === "executed";
+    const status = done ? "" : `<div class="cause"><b>${esc(t[ev.status])}</b>${this._reason(ev)}</div>`;
+    let repeat = "";
+    if (ev.repeat && done) {
+      repeat = t.times(ev.repeat.count, this._time(ev.end));
+    } else if (ev.repeat) {
+      repeat = [
+        ev.repeat.every_s ? t.every(this._span(ev.repeat.every_s)) : "",
+        ev.repeat.count ? t.series(ev.repeat.count, this._time(ev.end)) : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+    }
+    repeat = repeat ? `<div class="cause">${esc(repeat)}</div>` : "";
     const effects = ev.effects.length
       ? ev.effects
           .map((effect) => {
-            const at = this._time(effect.at);
-            const later = at !== began ? ` <small>${esc(at)}</small>` : "";
-            return `<div class="fx">→ ${esc(this._name(effect.entity_id))}: <b>${esc(
-              this._state(effect)
-            )}</b>${later}</div>`;
+            const at = effect.at ? this._time(effect.at) : began;
+            const state = effect.state === null ? "" : `: <b>${esc(this._state(effect))}</b>`;
+            const notes = [
+              at !== began ? at : "",
+              effect.link === "probable" ? (done ? t.probable : t.maybe) : "",
+            ].filter(Boolean);
+            const note = notes.length ? ` <small>${esc(notes.join(", "))}</small>` : "";
+            return `<div class="fx">→ ${esc(this._name(effect.entity_id))}${state}${note}</div>`;
           })
           .join("")
       : `<div class="fx none">${esc(t.noEffects)}</div>`;
     const flash = this._flash === ev.id ? ' class="flash"' : "";
     return `<li id="ev-${esc(ev.id)}"${flash}><time>${before}${esc(
       began
-    )}</time><div>${cause}${repeat}${effects}</div></li>`;
+    )}</time><div>${status}${cause}${repeat}${effects}</div></li>`;
+  }
+
+  /* Od czego zależy uruchomienie warunkowe: rodzaj warunku i jego encje. */
+  _reason(ev) {
+    const t = this._t();
+    const parts = (ev.reason?.conditions || []).map((item) => {
+      const kind = t.conditions[item.kind] || t.condition(item.kind);
+      const names = item.entities.map((id) => this._name(id)).join(", ");
+      return names ? `${kind} (${names})` : kind;
+    });
+    return parts.length ? esc(`, ${t.dependsOn}: ${[...new Set(parts)].join("; ")}`) : "";
   }
 
   _cause(cause) {
@@ -467,6 +566,8 @@ class HouseTimelineCard extends HTMLElement {
       text = t.byTrigger(cause.description);
     } else {
       text = t.kinds[cause.kind];
+      // Godzina wzięta z pomocnika, np. input_datetime.
+      if (cause.entity_id) text += ` (${this._name(cause.entity_id)})`;
     }
     const known =
       cause.event_id && this._data.events.some((ev) => ev.id === cause.event_id);
@@ -482,5 +583,5 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "house-timeline-card",
   name: "House Timeline",
-  description: "A timeline of the day: what happened at home and why.",
+  description: "A timeline of the day: what happened at home, why, and what is planned.",
 });

@@ -1,10 +1,13 @@
 """Wspólne pomocniki testów."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.setup import async_setup_component
+
+type Connect = Callable[[str], Awaitable[Callable[..., Awaitable[dict[str, Any]]]]]
 
 
 def turn_on(entity_id: str) -> dict[str, Any]:

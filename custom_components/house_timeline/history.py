@@ -5,10 +5,10 @@ Jedyny moduł, który sięga do tabel recordera, i wyłącznie do odczytu.
 
 import json
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Literal, TypedDict
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.db_schema import (
@@ -27,49 +27,18 @@ from homeassistant.util.ulid import bytes_to_ulid
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .forecast import Target
+from .model import Cause, Effect, TimelineEvent
+
 RUN_EVENTS = ("automation_triggered", "script_started")
 NO_STATE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
 # Serię uruchomień bez skutków zwijamy dopiero od tej długości.
 MIN_REPEAT = 3
+# Zmianę bez zapisanej przyczyny przypisujemy automatyzacji, jeśli nastąpiła
+# najwyżej tyle po akcji, która miała ją wywołać.
+PROBABLE_WINDOW = timedelta(seconds=60)
 
 _OLD_STATE = aliased(States)
-
-
-class Cause(TypedDict):
-    """Dlaczego zdarzenie nastąpiło."""
-
-    kind: Literal["user", "automation", "state", "time", "sun", "unknown"]
-    entity_id: str | None
-    event_id: str | None
-    description: str | None
-
-
-class Effect(TypedDict):
-    """Zmiana stanu wywołana przez zdarzenie."""
-
-    entity_id: str
-    state: str
-    at: datetime
-
-
-class Repeat(TypedDict):
-    """Seria zwinięta do jednego zdarzenia."""
-
-    count: int
-
-
-class TimelineEvent(TypedDict):
-    """Zdarzenie na osi (PLAN.md, pkt 2.3)."""
-
-    id: str
-    start: datetime
-    end: datetime | None
-    source: str | None
-    name: str | None
-    status: Literal["executed"]
-    cause: Cause
-    effects: list[Effect]
-    repeat: Repeat | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,10 +148,15 @@ def _lookup(
 
 
 def read_day(
-    hass: HomeAssistant, start: datetime, end: datetime, domains: Collection[str]
+    hass: HomeAssistant,
+    start: datetime,
+    end: datetime,
+    domains: Collection[str],
+    targets: Mapping[str, Sequence[Target]],
 ) -> list[TimelineEvent]:
     """Zwróć zdarzenia z przedziału [start, end).
 
+    `targets` to cele akcji automatyzacji, po jej entity_id.
     Blokuje na bazie danych: wywoływać w wątku recordera.
     """
     since, until = start.timestamp(), end.timestamp()
@@ -225,10 +199,14 @@ def read_day(
                 - contexts
                 - earlier.keys()
             )
-    return build_events(rows, earlier)
+    return build_events(rows, earlier, targets)
 
 
-def build_events(rows: list[Row], earlier: dict[bytes, Row]) -> list[TimelineEvent]:
+def build_events(
+    rows: list[Row],
+    earlier: dict[bytes, Row],
+    targets: Mapping[str, Sequence[Target]],
+) -> list[TimelineEvent]:
     """Złóż wpisy w zdarzenia osi.
 
     `earlier` to wpisy spoza okna, po context_id. Funkcja czysta.
@@ -309,15 +287,67 @@ def build_events(rows: list[Row], earlier: dict[bytes, Row]) -> list[TimelineEve
                 "status": "executed",
                 "cause": cause_of(first, group),
                 "effects": [
-                    {"entity_id": row.entity_id, "state": row.state, "at": utc(row.at)}
+                    {
+                        "entity_id": row.entity_id,
+                        "state": row.state,
+                        "at": utc(row.at),
+                        "link": "certain",
+                    }
                     for row in group
                     if row.kind == "state"
                 ],
                 "repeat": None,
+                "reason": None,
             }
         )
     events.sort(key=lambda event: event["start"])
-    return _collapse(events)
+    return _collapse(_link_probable(events, targets))
+
+
+def _link_probable(
+    events: list[TimelineEvent], targets: Mapping[str, Sequence[Target]]
+) -> list[TimelineEvent]:
+    """Przypisz zmiany bez znanej przyczyny uruchomieniom, które w nie celowały.
+
+    Urządzenie, które odpowiada po ponad 5 s albo przez inny system, zapisuje
+    zmianę bez związku z automatyzacją. Łączymy je po celu i czasie akcji.
+    """
+
+    def owner(effect: Effect) -> TimelineEvent | None:
+        best: tuple[datetime, TimelineEvent] | None = None
+        for event in events:
+            for target in targets.get(event["source"] or "", ()):
+                if (
+                    target.entity_id != effect["entity_id"]
+                    or target.delay is None
+                    or target.state not in (None, effect["state"])
+                ):
+                    continue
+                expected = event["start"] + target.delay
+                late = effect["at"] - expected
+                if timedelta(0) <= late <= PROBABLE_WINDOW and (
+                    best is None or expected > best[0]
+                ):
+                    best = (expected, event)
+        return best[1] if best else None
+
+    kept: list[TimelineEvent] = []
+    for event in events:
+        if event["source"] is not None or event["cause"]["kind"] != "unknown":
+            kept.append(event)
+            continue
+        left = []
+        for effect in event["effects"]:
+            if (run := owner(effect)) is None:
+                left.append(effect)
+                continue
+            run["effects"].append({**effect, "link": "probable"})
+            run["effects"].sort(key=lambda effect: effect["at"])
+            if effect["at"] > (run["end"] or run["start"]):
+                run["end"] = effect["at"]
+        if left:
+            kept.append({**event, "effects": left})
+    return kept
 
 
 def _collapse(events: list[TimelineEvent]) -> list[TimelineEvent]:
@@ -332,7 +362,11 @@ def _collapse(events: list[TimelineEvent]) -> list[TimelineEvent]:
             result.extend(run)
             return
         result.append(
-            {**run[0], "end": run[-1]["start"], "repeat": {"count": len(run)}}
+            {
+                **run[0],
+                "end": run[-1]["start"],
+                "repeat": {"count": len(run), "every_s": None},
+            }
         )
         replaced.update({event["id"]: run[0]["id"] for event in run[1:]})
 
