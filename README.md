@@ -24,6 +24,15 @@ za nią to, co jest zaplanowane.
 - **W przygotowaniu:** harmonogramy, kalendarze i timery. Zakres i etapy opisuje
   [PLAN.md](PLAN.md).
 
+## Instalacja
+
+1. W Home Assistancie 2026.11 lub nowszym otwórz **Ustawienia → Marketplace** (w 2026.10
+   to samo robi HACS).
+2. Menu z trzema kropkami → **Custom repositories**, wklej
+   `https://github.com/JurekChleb/house-timeline`, wybierz typ **Integration** i dodaj.
+3. Znajdź na liście „House Timeline” i pobierz. Jeśli integracji nie widać potem na liście
+   „Dodaj integrację”, zrestartuj Home Assistanta i odśwież przeglądarkę.
+
 ## Użycie
 
 1. Dodaj integrację: Ustawienia → Urządzenia i usługi → Dodaj integrację → House Timeline.

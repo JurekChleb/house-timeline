@@ -1,6 +1,7 @@
 # House Timeline – plan wdrożenia
 
 Stan na 2026-12-20. Etap 0 wykonany. Etapy 1–4 napisane i sprawdzone na danych przykładowych, czekają na odbiór na danych właściciela.
+Repozytorium jest publiczne od 2026-12-20: <https://github.com/JurekChleb/house-timeline>. CI (hassfest, walidacja HACS, testy) przechodzi.
 
 **Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
 „🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
@@ -59,7 +60,9 @@ Stan repozytorium z 2026-11-01 ([aef2fa5][card]). Część zarzutów jest już n
 
 ### 2.1 Komponenty
 
-Jedno repozytorium i jedna instalacja HACS. Kartę serwuje integracja, więc nie ma drugiego repozytorium.
+Jedno repozytorium i jedna instalacja jako „custom repository”. Od HA 2026.11 robi się to w **Ustawienia → Marketplace**, bo HACS
+jest tam wbudowany i osobnego HACS nie da się już zainstalować **[F]** ([hacs.xyz][hacs-mp]); do 2026.10 w HACS. Format repozytorium
+(`hacs.json`, `custom_components/<domena>/`) jest ten sam. Kartę serwuje integracja, więc nie ma drugiego repozytorium.
 
 ```
 custom_components/house_timeline/
@@ -343,7 +346,7 @@ Pominięcia zbierają się tylko od chwili wdrożenia, wstecz się ich nie odtwo
 ### Etap 6 – wydanie (ok. 5 min)
 - **Zależności:** wszystkie poprzednie, Twoja zgoda na push (publiczne repozytorium zaakceptowane, D5).
 - **Kroki:** README, „Instrukcja” w karcie, ikona, release na GitHubie.
-- **Odbiór:** czysta instalacja przez HACS jako custom repository działa na drugim HA.
+- **Odbiór:** czysta instalacja przez Marketplace (do HA 2026.10: HACS) jako custom repository działa na drugim HA.
 
 Etapy 1 i 2 można prowadzić równolegle w osobnych gałęziach, jeśli najpierw ustalimy model zdarzenia z pkt 2.3.
 
@@ -447,6 +450,7 @@ Nie uruchomiono: zachowania scheduler-component i blueprintów. Te wiersze opier
 
 [lb-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L453-L464
 [cond-pkg]: https://github.com/home-assistant/core/tree/2026.12.2/homeassistant/helpers/condition
+[hacs-mp]: https://www.hacs.xyz/docs/marketplace/
 [rec-hist]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/history/__init__.py
 [lb-adm]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L523-L536
 [lb-row]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/processor.py#L382-L391
