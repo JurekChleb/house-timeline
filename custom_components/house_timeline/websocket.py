@@ -19,10 +19,11 @@ from homeassistant.helpers.sun import get_astral_observer
 from homeassistant.util import dt as dt_util
 from sqlalchemy.exc import SQLAlchemyError
 
-from .const import CONF_DOMAINS, DEFAULT_DOMAINS, DOMAIN
+from . import snapshot
+from .const import CONF_DOMAINS, DEFAULT_DOMAINS, DOMAIN, SKIP_POLL
 from .forecast import Plan, forecast_day, horizon
 from .history import read_day
-from .model import TimelineEvent
+from .model import PlanSummary, TimelineEvent
 from .sources import async_read
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ async def ws_day(
 
     Przeszłość pochodzi z recordera, przyszłość z prognozy. Gdy jedna z części
     zawiedzie, druga działa dalej, a `unavailable` mówi karcie, czego brakuje.
+    `plan` porównuje migawkę prognozy dnia z tym, co się wydarzyło.
     """
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
@@ -55,9 +57,11 @@ async def ws_day(
     start = dt_util.start_of_local_day(msg["date"])
     end = dt_util.start_of_local_day(msg["date"] + timedelta(days=1))
     now = dt_util.utcnow()
+    user = connection.user
     domains = frozenset(entries[0].options.get(CONF_DOMAINS, DEFAULT_DOMAINS))
     events: list[TimelineEvent] = []
     unavailable: list[str] = []
+    plan: PlanSummary | None = None
 
     plans: list[Plan] = []
     try:
@@ -72,24 +76,42 @@ async def ws_day(
             unavailable.append("history")
         else:
             try:
-                events += await get_instance(hass).async_add_executor_job(
-                    read_day, hass, start, end, domains, targets
+                events += _visible(
+                    await get_instance(hass).async_add_executor_job(
+                        read_day, hass, start, end, domains, targets
+                    ),
+                    user,
                 )
             except SQLAlchemyError:
                 # Schemat recordera to wnętrze HA: po jego zmianie historia ma
                 # zgasnąć z czytelnym komunikatem, a nie zabrać ze sobą prognozy.
                 _LOGGER.exception("Reading the recorder failed")
                 unavailable.append("history")
+        if "history" not in unavailable and (
+            saved := await snapshot.async_load(entries[0].runtime_data, msg["date"])
+        ):
+            since, planned = saved
+            # Pominięcie trafia do recordera dopiero przy następnym odczycie
+            # traces, więc najświeższych wystąpień jeszcze nie rozliczamy.
+            # Plan liczymy z tego, co użytkownik widzi: liczby też coś zdradzają.
+            missed, plan = snapshot.compare(
+                since, _visible(planned, user), events, now - 2 * SKIP_POLL
+            )
+            events += missed
 
     if now < end and start < horizon(now):
-        events += forecast_day(plans, max(start, now), end, get_astral_observer(hass))
+        events += _visible(
+            forecast_day(plans, max(start, now), end, get_astral_observer(hass)), user
+        )
+    events.sort(key=lambda event: event["start"])
 
     connection.send_result(
         msg["id"],
         {
             "start": start,
             "end": end,
-            "events": _visible(events, connection.user),
+            "events": events,
+            "plan": plan,
             "unavailable": unavailable,
         },
     )
@@ -123,6 +145,7 @@ def _visible(events: list[TimelineEvent], user: User) -> list[TimelineEvent]:
         event["cause"] = cause
         if event["reason"]:
             event["reason"] = {
+                **event["reason"],
                 "conditions": [
                     {**item, "entities": [e for e in item["entities"] if can_read(e)]}
                     for item in event["reason"]["conditions"]

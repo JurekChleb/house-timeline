@@ -74,6 +74,9 @@ uv run pytest -q
   trigger or condition type counts as unpredictable.
 - The websocket API works without admin rights, so it never returns action data, templates,
   variables, raw configuration or user names.
+- The `house_timeline_skipped` event is stored by the recorder and readable by anything that
+  reads the recorder, so its data follows the same rule: what kind of condition stopped a run
+  and which entities it names, never the condition itself.
 - Access to HA internals (`hass.data`, recorder tables) stays in `sources.py` and
   `history.py`. The recorder is read-only for us, and so is the configuration HA holds:
   HA's validators rename keys in the dict they are given, so they get a copy of

@@ -18,7 +18,17 @@ const TEXT = {
     noForecast: "Prognoza jest niedostępna. Widać tylko historię.",
     planned: "zaplanowane",
     conditional: "warunkowe",
+    skipped: "pominięte",
+    missed: "zaplanowane, brak śladu uruchomienia",
     dependsOn: "zależy od",
+    dependedOn: "zależało od",
+    skip: {
+      conditions: "warunek niespełniony",
+      running: "poprzednie uruchomienie jeszcze trwało",
+    },
+    plan: (p) =>
+      `Plan do tej chwili: zaplanowane ${p.planned}, wykonane ${p.executed}, pominięte ${p.skipped}, bez śladu ${p.missed}`,
+    planSince: (time) => `plan zapisany o ${time}`,
     probable: "prawdopodobnie",
     maybe: "zależnie od przebiegu",
     condition: (kind) => `warunek „${kind}”`,
@@ -30,13 +40,19 @@ const TEXT = {
       trigger: "wyzwalacz",
       zone: "strefa",
       device: "urządzenie",
+      sun: "słońce",
+      and: "grupa „wszystkie”",
+      or: "grupa „którykolwiek”",
+      not: "grupa „żaden”",
     },
     every: (span) => `co ${span}`,
-    series: (count, until) => `${count} razy, do ${until}`,
+    count: (count) => (count === 1 ? "1 raz" : `${count} razy`),
+    atLeast: (text) => `co najmniej ${text}`,
+    series: (count, until) => `${count}, do ${until}`,
     cause: "Przyczyna",
     earlier: "wcześniej",
     noEffects: "bez zmian w obserwowanych urządzeniach",
-    times: (count, until) => `${count} razy, ostatnio o ${until}`,
+    times: (count, until) => `${count}, ostatnio o ${until}`,
     byAutomation: (name) => `automatyzacja „${name}”`,
     byScript: (name) => `skrypt „${name}”`,
     byState: (name) => `zmiana stanu: ${name}`,
@@ -51,6 +67,9 @@ const TEXT = {
       "Każdy wiersz to jedna automatyzacja lub skrypt. Znaczniki na osi pokazują, kiedy się uruchamiały. Liczba obok nazwy to liczba uruchomień w tym dniu.",
       "Czerwona linia to „teraz”. Na lewo od niej jest to, co się wydarzyło, na prawo prognoza na podstawie godzin i pozycji słońca. Liczba z plusem to uruchomienia, które dopiero nastąpią.",
       "Pusty znacznik w ramce to uruchomienie zaplanowane. Ramka przerywana to uruchomienie warunkowe: zależy od stanu, którego nie da się przewidzieć, więc może się nie wydarzyć.",
+      "Przekreślony znacznik to uruchomienie, które się nie odbyło, a liczba z krzyżykiem mówi, ile ich było. Pomarańczowy znaczy „pominięte”: wyzwalacz zadziałał, ale warunek nie był spełniony albo poprzednie uruchomienie jeszcze trwało. Powody pominięć zbierają się od instalacji integracji i tylko dla automatyzacji, które mają id.",
+      "Czerwony przekreślony znacznik znaczy „brak śladu uruchomienia”: było w planie zapisanym o północy, a Home Assistant nie zapisał ani uruchomienia, ani pominięcia. Zwykle Home Assistant wtedy nie działał, automatyzacja była wyłączona lub zmieniona w ciągu dnia albo nie ma id.",
+      "Wiersz „Plan do tej chwili” porównuje plan z północy z tym, co się wydarzyło. Uruchomienie liczy się jako wykonanie planu, jeśli nastąpiło najwyżej minutę od zaplanowanej chwili.",
       "Automatyzacje wyzwalane zmianą stanu, a nie zegarem, nie mają prognozy. Pojawiają się na osi dopiero po uruchomieniu.",
       "Dotknij wiersza, aby zobaczyć godziny uruchomień, przyczynę każdego z nich i urządzenia, które zmieniły stan. „Prawdopodobnie” przy urządzeniu znaczy, że zmieniło stan tuż po akcji, która w nie celowała, ale Home Assistant nie zapisał związku.",
       "Dotknij podkreślonej przyczyny, aby przejść do zdarzenia, które ją wywołało.",
@@ -76,7 +95,17 @@ const TEXT = {
     noForecast: "The forecast is not available. Only the history is shown.",
     planned: "planned",
     conditional: "conditional",
+    skipped: "skipped",
+    missed: "planned, no run recorded",
     dependsOn: "depends on",
+    dependedOn: "depended on",
+    skip: {
+      conditions: "condition not met",
+      running: "the previous run was still in progress",
+    },
+    plan: (p) =>
+      `Plan so far: planned ${p.planned}, ran ${p.executed}, skipped ${p.skipped}, no record ${p.missed}`,
+    planSince: (time) => `plan saved at ${time}`,
     probable: "probably",
     maybe: "depending on the run",
     condition: (kind) => `condition “${kind}”`,
@@ -88,13 +117,19 @@ const TEXT = {
       trigger: "trigger",
       zone: "zone",
       device: "device",
+      sun: "sun",
+      and: "group “all of”",
+      or: "group “any of”",
+      not: "group “none of”",
     },
     every: (span) => `every ${span}`,
-    series: (count, until) => `${count} times, until ${until}`,
+    count: (count) => (count === 1 ? "once" : `${count} times`),
+    atLeast: (text) => `at least ${text}`,
+    series: (count, until) => `${count}, until ${until}`,
     cause: "Cause",
     earlier: "earlier",
     noEffects: "no changes in tracked devices",
-    times: (count, until) => `${count} times, last at ${until}`,
+    times: (count, until) => `${count}, last at ${until}`,
     byAutomation: (name) => `automation “${name}”`,
     byScript: (name) => `script “${name}”`,
     byState: (name) => `state change: ${name}`,
@@ -109,6 +144,9 @@ const TEXT = {
       "Each row is one automation or script. Marks on the axis show when it ran. The number next to the name is the number of runs that day.",
       "The red line is “now”. To its left is what happened, to its right the forecast based on clock times and the position of the sun. A number with a plus is the runs still to come.",
       "An empty framed mark is a planned run. A dashed frame is a conditional run: it depends on a state that cannot be predicted, so it may not happen.",
+      "A crossed-out mark is a run that did not happen, and the number with a cross says how many there were. Orange means “skipped”: the trigger fired, but a condition was not met or the previous run was still in progress. Skip reasons are collected from the moment the integration is installed, and only for automations that have an id.",
+      "A red crossed-out mark means “no run recorded”: it was in the plan saved at midnight, but Home Assistant recorded neither a run nor a skip. Usually Home Assistant was not running, the automation was disabled or changed during the day, or it has no id.",
+      "The “Plan so far” line compares the midnight plan with what happened. A run fulfils the plan if it started within a minute of the planned time.",
       "Automations triggered by a state change, not by the clock, have no forecast. They appear on the axis only after they run.",
       "Tap a row to see the run times, the cause of each run and the devices that changed state. “Probably” next to a device means it changed state right after an action aimed at it, but Home Assistant recorded no link.",
       "Tap an underlined cause to jump to the event that triggered it.",
@@ -136,8 +174,9 @@ const STYLE = `
   .help li + li { margin-top: 6px; }
   .note { margin: 24px 0; text-align: center; color: var(--secondary-text-color); }
   .note small { display: block; margin-top: 4px; }
+  .plan { margin: 0 0 12px; color: var(--secondary-text-color); }
   .warn { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--secondary-background-color); color: var(--secondary-text-color); }
-  .axis, .row { display: grid; grid-template-columns: minmax(0, 30%) 4.5em minmax(0, 1fr); align-items: center; column-gap: 10px; width: 100%; }
+  .axis, .row { display: grid; grid-template-columns: minmax(0, 30%) 6em minmax(0, 1fr); align-items: center; column-gap: 10px; width: 100%; }
   .scale { grid-column: 3; position: relative; height: 1.5em; font-size: 0.85em; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .scale span { position: absolute; transform: translateX(-50%); }
   .scale span:first-child { transform: none; }
@@ -151,6 +190,11 @@ const STYLE = `
   .mark.rep { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 3px, transparent 3px 6px); }
   .mark.planned, .mark.conditional { box-sizing: border-box; min-width: 9px; border: 2px solid var(--mark, var(--primary-color)); background: none; }
   .mark.conditional { border-style: dashed; }
+  .mark.skipped, .mark.missed { box-sizing: border-box; min-width: 11px; border: 2px solid var(--miss); border-radius: 3px;
+    background: linear-gradient(to top right, transparent calc(50% - 1px), var(--miss) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)); }
+  .mark.skipped { --miss: var(--warning-color, #ffa600); }
+  .mark.missed { --miss: var(--error-color, #db4437); }
+  .mark.rep.skipped, .mark.rep.missed { background: repeating-linear-gradient(135deg, var(--miss) 0 1px, transparent 1px 6px); }
   .mark.rep.planned, .mark.rep.conditional { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 1px, transparent 1px 6px); }
   .lane.user { --mark: var(--accent-color); }
   .lane.unknown { --mark: var(--secondary-text-color); }
@@ -165,7 +209,7 @@ const STYLE = `
   .cause b { font-weight: 500; color: var(--primary-text-color); }
   .list a { color: var(--primary-color); }
   @container (max-width: 560px) {
-    .axis, .row { grid-template-columns: minmax(0, 1fr) 4.5em; }
+    .axis, .row { grid-template-columns: minmax(0, 1fr) 6em; }
     .scale, .track { grid-column: 1 / -1; }
     .scale .minor { display: none; }
   }
@@ -391,8 +435,14 @@ class HouseTimelineCard extends HTMLElement {
       const warn =
         (missing.includes("history") ? `<p class="warn">${esc(t.noHistory)}</p>` : "") +
         (missing.includes("forecast") ? `<p class="warn">${esc(t.noForecast)}</p>` : "");
+      const plan = this._data.plan;
+      const since =
+        plan && Date.parse(plan.since) > start
+          ? ` (${t.planSince(this._time(plan.since))})`
+          : "";
       body =
         warn +
+        (plan?.planned ? `<p class="plan">${esc(t.plan(plan) + since)}</p>` : "") +
         (lanes.length
           ? this._axis(start, hours) +
             lanes.map((lane) => this._lane(lane, start, span)).join("")
@@ -448,6 +498,7 @@ class HouseTimelineCard extends HTMLElement {
           key,
           events: [],
           count: 0,
+          lost: 0,
           ahead: 0,
           kind: ev.source ? "" : key.slice(1),
           name: ev.source
@@ -462,6 +513,7 @@ class HouseTimelineCard extends HTMLElement {
       // Seria gęstsza niż co minutę nie ma policzonych uruchomień.
       const runs = ev.repeat ? ev.repeat.count : 1;
       if (ev.status === "executed") lane.count += runs;
+      else if (ev.status === "skipped" || ev.status === "missed") lane.lost += runs || 1;
       else lane.ahead = runs === null || lane.ahead === null ? null : lane.ahead + runs;
     }
     // Automatyzacje w kolejności pierwszego uruchomienia, na końcu zmiany bez źródła.
@@ -482,7 +534,8 @@ class HouseTimelineCard extends HTMLElement {
       })
       .join("");
     const ahead = lane.ahead === null ? "+…" : lane.ahead ? `+${lane.ahead}` : "";
-    const count = [lane.count || "", ahead].filter(Boolean).join(" ");
+    const lost = lane.lost ? `✕${lane.lost}` : "";
+    const count = [lane.count || "", lost, ahead].filter(Boolean).join(" ");
     return `<section class="lane ${lane.kind}">
       <button class="row" data-lane="${esc(lane.key)}" aria-expanded="${open}">
         <span class="name">${esc(lane.name)}</span>
@@ -508,20 +561,28 @@ class HouseTimelineCard extends HTMLElement {
       ? ""
       : `<div class="cause">${esc(t.cause)}: ${this._cause(ev.cause)}</div>`;
     const done = ev.status === "executed";
+    const skipped = ev.status === "skipped";
     const status = done ? "" : `<div class="cause"><b>${esc(t[ev.status])}</b>${this._reason(ev)}</div>`;
     let repeat = "";
-    if (ev.repeat && done) {
-      repeat = t.times(ev.repeat.count, this._time(ev.end));
+    if (ev.repeat && (done || skipped)) {
+      const count = t.count(ev.repeat.count);
+      repeat = t.times(
+        ev.repeat.at_least ? t.atLeast(count) : count,
+        this._time(ev.end || ev.start)
+      );
     } else if (ev.repeat) {
       repeat = [
         ev.repeat.every_s ? t.every(this._span(ev.repeat.every_s)) : "",
-        ev.repeat.count ? t.series(ev.repeat.count, this._time(ev.end)) : "",
+        ev.repeat.count ? t.series(t.count(ev.repeat.count), this._time(ev.end)) : "",
       ]
         .filter(Boolean)
         .join(", ");
     }
     repeat = repeat ? `<div class="cause">${esc(repeat)}</div>` : "";
-    const effects = ev.effects.length
+    // Uruchomienie, które się nie odbyło, niczego nie zmieniło.
+    const effects = skipped || ev.status === "missed"
+      ? ""
+      : ev.effects.length
       ? ev.effects
           .map((effect) => {
             const at = effect.at ? this._time(effect.at) : began;
@@ -541,7 +602,8 @@ class HouseTimelineCard extends HTMLElement {
     )}</time><div>${status}${cause}${repeat}${effects}</div></li>`;
   }
 
-  /* Od czego zależy uruchomienie warunkowe: rodzaj warunku i jego encje. */
+  /* Od czego zależy uruchomienie warunkowe albo dlaczego zostało pominięte:
+     rodzaj warunku i jego encje. */
   _reason(ev) {
     const t = this._t();
     const parts = (ev.reason?.conditions || []).map((item) => {
@@ -549,7 +611,12 @@ class HouseTimelineCard extends HTMLElement {
       const names = item.entities.map((id) => this._name(id)).join(", ");
       return names ? `${kind} (${names})` : kind;
     });
-    return parts.length ? esc(`, ${t.dependsOn}: ${[...new Set(parts)].join("; ")}`) : "";
+    const list = [...new Set(parts)].join("; ");
+    if (ev.status === "skipped") {
+      return esc(`: ${t.skip[ev.reason.skip]}${list ? `: ${list}` : ""}`);
+    }
+    const lead = ev.status === "missed" ? t.dependedOn : t.dependsOn;
+    return list ? esc(`, ${lead}: ${list}`) : "";
   }
 
   _cause(cause) {

@@ -145,6 +145,55 @@ def test_run_with_a_probable_effect_is_not_folded_into_a_series() -> None:
     ]
 
 
+def skip(at: float, count: int = 1, reason: str = "conditions", **repeat: Any) -> Any:
+    start = dt_util.utc_from_timestamp(at)
+    return {
+        "id": f"skip-{at}",
+        "start": start,
+        "end": start + timedelta(seconds=20) if count > 1 else None,
+        "source": "automation.x",
+        "name": "x",
+        "status": "skipped",
+        "cause": {
+            "kind": "time",
+            "entity_id": None,
+            "event_id": None,
+            "description": "time pattern",
+        },
+        "effects": [],
+        "repeat": {"count": count, "every_s": None, **repeat} if count > 1 else None,
+        "reason": {"skip": reason, "conditions": []},
+    }
+
+
+def test_consecutive_skips_with_one_reason_fold_into_one_entry() -> None:
+    # Jeden odczyt traces na minutę: migający czujnik dałby setki wpisów.
+    skipped = [
+        skip(60, 5, at_least=True),
+        skip(120, 5),
+        skip(180),
+        skip(300, reason="running"),
+        skip(360),
+        skip(420, 2),
+    ]
+    events = build_events([run(240, A, trigger="time pattern")], {}, {}, skipped)
+
+    assert [(event["status"], event["start"].timestamp()) for event in events] == [
+        ("skipped", 60),
+        ("executed", 240),
+        ("skipped", 300),
+        ("skipped", 360),
+        ("skipped", 420),
+    ]
+    folded = events[0]
+    assert folded["repeat"] == {"count": 11, "every_s": None, "at_least": True}
+    assert folded["end"].timestamp() == 180
+    assert folded["reason"] == {"skip": "conditions", "conditions": []}
+    # Uruchomienie i inny powód przerywają serię, a dwa wpisy to jeszcze nie seria.
+    assert events[3]["repeat"] is None
+    assert events[4]["repeat"] == {"count": 2, "every_s": None}
+
+
 def test_two_runs_are_not_a_series() -> None:
     events = build_events([run(1, A), run(2, B)], {}, {})
     assert [event["repeat"] for event in events] == [None, None]

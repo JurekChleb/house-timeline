@@ -1,6 +1,14 @@
 """Stałe integracji House Timeline."""
 
+from datetime import timedelta
+
 DOMAIN = "house_timeline"
+
+# Zdarzenie HA z pominiętymi uruchomieniami. Recorder zapisuje je sam i sam
+# usuwa po swojej retencji.
+EVENT_SKIPPED = "house_timeline_skipped"
+# Co tyle czytamy traces w poszukiwaniu pominiętych uruchomień.
+SKIP_POLL = timedelta(seconds=60)
 
 CARD_URL = "/house_timeline/house-timeline-card.js"
 

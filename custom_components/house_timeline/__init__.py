@@ -1,31 +1,41 @@
 """House Timeline: oś czasu domu, przeszłość i prognoza."""
 
-from datetime import datetime, timedelta
+import logging
+from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import (
+    async_track_time_change,
+    async_track_time_interval,
+)
 from homeassistant.helpers.start import async_at_started
-from homeassistant.helpers.storage import Store
-from homeassistant.helpers.sun import get_astral_observer
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import websocket
-from .const import CARD_URL, CONF_DOMAINS, DEFAULT_DOMAINS, DOMAIN, SNAPSHOT_DAYS
-from .forecast import forecast_day
-from .sources import async_read
+from . import snapshot, websocket
+from .const import (
+    CARD_URL,
+    CONF_DOMAINS,
+    DEFAULT_DOMAINS,
+    DOMAIN,
+    EVENT_SKIPPED,
+    SKIP_POLL,
+)
+from .sources import read_skipped
+
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [Platform.CALENDAR]
-SNAPSHOT_KEY = f"{DOMAIN}.snapshots"
+
+type TimelineConfigEntry = ConfigEntry[snapshot.Snapshots]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -44,38 +54,39 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: TimelineConfigEntry) -> bool:
     """Uruchom integrację z wpisu konfiguracji."""
-    store: Store[dict[str, Any]] = Store(hass, 1, SNAPSHOT_KEY)
+    store = entry.runtime_data = snapshot.async_store(hass)
 
-    async def snapshot(start: datetime) -> None:
-        """Zapisz prognozę dnia od `start`, jeśli dzień jeszcze jej nie ma.
-
-        Porównanie planu z wykonaniem liczone z bieżącej konfiguracji dawałoby
-        fałszywe wyniki po każdej edycji automatyzacji.
-        """
-        today = dt_util.as_local(start).date()
-        saved = await store.async_load() or {}
-        if today.isoformat() in saved:
-            return
+    async def save(start: datetime) -> None:
         domains = frozenset(entry.options.get(CONF_DOMAINS, DEFAULT_DOMAINS))
-        events = forecast_day(
-            await async_read(hass, domains),
-            start,
-            dt_util.start_of_local_day(today + timedelta(days=1)),
-            get_astral_observer(hass),
-        )
-        oldest = (today - timedelta(days=SNAPSHOT_DAYS)).isoformat()
-        saved = {day: plan for day, plan in saved.items() if day >= oldest}
-        saved[today.isoformat()] = {"from": start, "events": events}
-        await store.async_save(saved)
+        await snapshot.async_save(hass, store, domains, start)
 
     async def at_midnight(now: datetime) -> None:
-        await snapshot(dt_util.start_of_local_day(now))
+        await save(dt_util.start_of_local_day(now))
 
     async def at_start(hass: HomeAssistant) -> None:
         # HA nie działał o północy albo integracja jest nowa: plan od teraz.
-        await snapshot(dt_util.utcnow())
+        await save(dt_util.utcnow())
+
+    last = dt_util.utcnow()
+
+    @callback
+    def report_skipped(now: datetime) -> None:
+        """Wyślij pominięte uruchomienia jako zdarzenia, które zapisze recorder."""
+        nonlocal last
+        try:
+            skipped = read_skipped(hass, last, now)
+        except Exception:  # traces to wnętrze HA: po zmianie giną tylko pominięcia
+            _LOGGER.exception("Reading traces failed, skipped runs are not reported")
+            stop()
+            return
+        last = now
+        for data in skipped:
+            hass.bus.async_fire(EVENT_SKIPPED, data)
+
+    stop = async_track_time_interval(hass, report_skipped, SKIP_POLL)
+    entry.async_on_unload(stop)
 
     # Kilka sekund po północy, żeby nie trafić w poprzedni dzień.
     entry.async_on_unload(
@@ -87,11 +98,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: TimelineConfigEntry) -> bool:
     """Zatrzymaj integrację."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Usuń zapisane migawki razem z integracją."""
-    await Store(hass, 1, SNAPSHOT_KEY).async_remove()
+    await snapshot.async_store(hass).async_remove()

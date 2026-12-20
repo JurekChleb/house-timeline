@@ -10,9 +10,14 @@ za nią to, co jest zaplanowane.
 - **Prognoza na 14 dni:** uruchomienia automatyzacji wyzwalanych godziną, wzorcem czasu
   i pozycją słońca. Uruchomienie zależne od warunku, którego nie da się przewidzieć (stan
   encji, szablon), jest oznaczone jako warunkowe, nigdy jako pewne.
-- **W przygotowaniu:** powody pominiętych uruchomień, porównanie planu z wykonaniem, widok
-  per urządzenie, harmonogramy, kalendarze i timery. Zakres i etapy opisuje
-  [PLAN.md](PLAN.md).
+- **Pominięte uruchomienia:** gdy wyzwalacz zadziałał, ale warunek nie był spełniony albo
+  poprzednie uruchomienie jeszcze trwało, oś pokazuje to z powodem, najpóźniej po dwóch
+  minutach. Powody zbierają się od instalacji integracji i tylko dla automatyzacji,
+  które mają `id`.
+- **Plan vs wykonanie:** prognoza dnia jest zapisywana o północy i porównywana z tym, co
+  się wydarzyło. Zaplanowane uruchomienie bez żadnego śladu jest oznaczone osobno.
+- **W przygotowaniu:** widok per urządzenie, harmonogramy, kalendarze i timery. Zakres
+  i etapy opisuje [PLAN.md](PLAN.md).
 
 ## Użycie
 

@@ -17,8 +17,8 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.house_timeline import SNAPSHOT_KEY
 from custom_components.house_timeline.const import DOMAIN
+from custom_components.house_timeline.snapshot import KEY as SNAPSHOT_KEY
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 NOW = datetime(2027, 5, 5, 10, tzinfo=WARSAW)

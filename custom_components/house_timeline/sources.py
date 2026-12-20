@@ -1,9 +1,11 @@
-"""Jedyne miejsce, które czyta konfiguracje automatyzacji i skryptów z wnętrza HA.
+"""Jedyne miejsce, które czyta konfiguracje i traces automatyzacji z wnętrza HA.
 
-Tłumaczy je na opis niezależny od HA (forecast.Plan). Po zmianie w HA core ma
-się zepsuć najwyżej ten plik.
+Konfiguracje tłumaczy na opis niezależny od HA (forecast.Plan), a z traces
+wybiera pominięte uruchomienia. Po zmianie w HA core ma się zepsuć najwyżej
+ten plik.
 """
 
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection
 from copy import deepcopy
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ from homeassistant.components.sun.const import (
     ELEVATION_GOLDEN_HOUR_HIGH,
     ELEVATION_GOLDEN_HOUR_LOW,
 )
+from homeassistant.components.trace.const import DATA_TRACE
 from homeassistant.const import (
     ATTR_AREA_ID,
     ATTR_DEVICE_ID,
@@ -51,7 +54,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import HomeAssistant, split_entity_id
+from homeassistant.core import HomeAssistant, callback, split_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -116,6 +119,12 @@ _TARGET_KEYS = (
     ATTR_LABEL_ID,
 )
 _SERVICE_STATES = {"turn_on": STATE_ON, "turn_off": STATE_OFF}
+# Wynik przebiegu zapisany w trace → powód pominięcia na osi.
+_SKIPS = {
+    "failed_conditions": "conditions",
+    "failed_single": "running",
+    "failed_max_runs": "running",
+}
 # Domeny, w których turn_on i turn_off dają stan "on" i "off".
 _SWITCHED = frozenset(
     {
@@ -181,6 +190,95 @@ async def async_read(hass: HomeAssistant, domains: Collection[str]) -> list[Plan
             )
         )
     return plans
+
+
+@callback
+def read_skipped(
+    hass: HomeAssistant, since: datetime, until: datetime
+) -> list[dict[str, Any]]:
+    """Zwróć uruchomienia pominięte w [since, until), po jednym wpisie na powód.
+
+    Przy niespełnionym warunku i przy „already running” HA nie wysyła żadnego
+    zdarzenia: ślad zostaje tylko w traces, w pamięci. Wynik to dane zdarzenia
+    house_timeline_skipped, więc składa się wyłącznie z typów JSON i nie
+    zawiera treści warunków ani zmiennych.
+    """
+    traces = hass.data.get(DATA_TRACE, {})
+    validated = hass.data.get(_VALIDATED, {})
+    found: list[dict[str, Any]] = []
+    for domain in (automation.DOMAIN, script.DOMAIN):
+        for entity in _entities(hass, domain):
+            if (buckets := traces.get(f"{domain}.{entity.unique_id}")) is None:
+                continue
+            fresh = []
+            for trace in buckets.runs.values():
+                short = trace.as_short_dict()
+                at = short["timestamp"]["start"]
+                # Ślady wczytane z dysku po restarcie mają czas zapisany tekstem
+                # i pochodzą sprzed startu integracji.
+                if isinstance(at, datetime) and since <= at < until:
+                    fresh.append((at, short, trace))
+            fresh.sort(key=lambda item: item[0])
+            # Kubełek pełen nowych śladów: starsze mogły już z niego wypaść.
+            limit = buckets.runs.size_limit
+            lossy = limit is not None and len(fresh) >= limit
+            groups: dict[str, list[tuple[datetime, dict[str, Any], Any]]] = (
+                defaultdict(list)
+            )
+            for item in fresh:
+                if reason := _SKIPS.get(item[1]["script_execution"]):
+                    groups[reason].append(item)
+            if not groups:
+                continue
+            state = hass.states.get(entity.entity_id)
+            config = validated.get(entity.entity_id, (None, None))[1] or {}
+            conditions: list[ConfigType] = config.get(CONF_CONDITIONS, [])
+            for reason, items in groups.items():
+                details = [_trace_details(trace) for _, _, trace in items]
+                failed = dict.fromkeys(
+                    index
+                    for _, indexes in details
+                    for index in indexes
+                    if index < len(conditions)
+                )
+                found.append(
+                    {
+                        ATTR_ENTITY_ID: entity.entity_id,
+                        "name": state.name if state else entity.entity_id,
+                        "reason": reason,
+                        "count": len(items),
+                        "at_least": lossy,
+                        "first": items[0][0].isoformat(),
+                        "last": items[-1][0].isoformat(),
+                        "trigger": items[0][1].get("trigger"),
+                        "trigger_entity_id": details[0][0],
+                        "conditions": [
+                            {"kind": item.kind, "entities": list(item.entities)}
+                            for item in (_describe(conditions[i]) for i in failed)
+                        ],
+                    }
+                )
+    return found
+
+
+def _trace_details(trace: Any) -> tuple[str | None, list[int]]:
+    """Zwróć encję wyzwalacza i numery niespełnionych warunków automatyzacji."""
+    entity_id = None
+    failed = []
+    for path, steps in trace.as_extended_dict()["trace"].items():
+        kind, _, index = path.partition("/")
+        if kind == "trigger":
+            trigger = steps[0].get("changed_variables", {}).get("trigger") or {}
+            if isinstance(found := trigger.get(ATTR_ENTITY_ID), str):
+                entity_id = found
+        # Głębsze ścieżki to warunki wewnątrz grup and, or, not.
+        elif (
+            kind == "condition"
+            and index.isdecimal()
+            and any(step.get("result", {}).get("result") is False for step in steps)
+        ):
+            failed.append(int(index))
+    return entity_id, failed
 
 
 def _entities(hass: HomeAssistant, domain: str) -> list[Any]:
@@ -348,6 +446,12 @@ def _condition(hass: HomeAssistant, config: ConfigType) -> Condition | None:
         )
     elif key in _SUN_STATES:
         return SunState(_SUN_STATES[key])
+    return _describe(config)
+
+
+def _describe(config: ConfigType) -> Unknown:
+    """Opisz warunek rodzajem i encjami, bez jego treści."""
+    options = config.get(CONF_OPTIONS)
     entities = [
         value
         for part in (config, config.get(CONF_TARGET), options)
@@ -359,7 +463,10 @@ def _condition(hass: HomeAssistant, config: ConfigType) -> Condition | None:
         for value in (config.get("after"), config.get("before"))
         if isinstance(value, str)
     ]
-    return Unknown(key, tuple(dict.fromkeys(entities)))
+    # Grupa and, or, not: encje jej warunków.
+    for inner in config.get(CONF_CONDITIONS, []):
+        entities += _describe(inner).entities
+    return Unknown(config[CONF_CONDITION], tuple(dict.fromkeys(entities)))
 
 
 def _clock(hass: HomeAssistant, value: time | str | None) -> time | None:

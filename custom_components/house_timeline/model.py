@@ -1,7 +1,7 @@
 """Model zdarzenia na osi (PLAN.md, pkt 2.3), wspólny dla historii i prognozy."""
 
 from datetime import datetime
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 
 class Cause(TypedDict):
@@ -28,10 +28,15 @@ class Effect(TypedDict):
 
 
 class Repeat(TypedDict):
-    """Seria zwinięta do jednego zdarzenia."""
+    """Seria zwinięta do jednego zdarzenia.
+
+    `at_least`: HA trzyma tylko kilka ostatnich traces, więc przy gęstych
+    pominięciach `count` jest dolnym ograniczeniem.
+    """
 
     count: int | None
     every_s: int | None
+    at_least: NotRequired[bool]
 
 
 class Uncertain(TypedDict):
@@ -42,9 +47,14 @@ class Uncertain(TypedDict):
 
 
 class Reason(TypedDict):
-    """Dlaczego zdarzenie jest warunkowe."""
+    """Dlaczego zdarzenie jest warunkowe albo zostało pominięte.
+
+    Warunkowe: `conditions` to warunki, których nie da się ocenić. Pominięte:
+    `skip` mówi dlaczego, a `conditions` to warunki, które nie były spełnione.
+    """
 
     conditions: list[Uncertain]
+    skip: NotRequired[Literal["conditions", "running"]]
 
 
 class TimelineEvent(TypedDict):
@@ -55,8 +65,22 @@ class TimelineEvent(TypedDict):
     end: datetime | None
     source: str | None
     name: str | None
-    status: Literal["executed", "planned", "conditional"]
+    status: Literal["executed", "skipped", "missed", "planned", "conditional"]
     cause: Cause
     effects: list[Effect]
     repeat: Repeat | None
     reason: Reason | None
+
+
+class PlanSummary(TypedDict):
+    """Plan dnia z migawki porównany z tym, co się wydarzyło.
+
+    Liczby dotyczą uruchomień zaplanowanych do tej chwili. `since` to początek
+    migawki: północ albo chwila startu HA.
+    """
+
+    since: datetime
+    planned: int
+    executed: int
+    skipped: int
+    missed: int

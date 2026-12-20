@@ -27,6 +27,7 @@ from homeassistant.util.ulid import bytes_to_ulid
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .const import EVENT_SKIPPED, SKIP_POLL
 from .forecast import Target
 from .model import Cause, Effect, TimelineEvent
 
@@ -147,6 +148,77 @@ def _lookup(
     return found
 
 
+def _skipped(session: Session, since: float, until: float) -> list[TimelineEvent]:
+    """Zwróć pominięte uruchomienia zgłoszone przez integrację."""
+    stmt = (
+        select(Events.context_id_bin, EventData.shared_data)
+        .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
+        .join(EventData, Events.data_id == EventData.data_id)
+        .where(
+            EventTypes.event_type == EVENT_SKIPPED,
+            Events.time_fired_ts >= since,
+            # Zdarzenie powstaje przy najbliższym odczycie traces, więc po fakcie.
+            Events.time_fired_ts < until + SKIP_POLL.total_seconds(),
+        )
+    )
+    events: list[TimelineEvent] = []
+    for context, shared_data in session.execute(stmt):
+        try:
+            event = _skip_event(bytes_to_ulid(context), json.loads(shared_data))
+        except (KeyError, TypeError, ValueError):
+            # Zdarzenie o tej nazwie może wysłać każdy, np. z Narzędzi deweloperskich.
+            continue
+        if since <= event["start"].timestamp() < until:
+            events.append(event)
+    return events
+
+
+def _skip_event(event_id: str, data: dict[str, Any]) -> TimelineEvent:
+    """Zbuduj zdarzenie osi z danych house_timeline_skipped."""
+    first = datetime.fromisoformat(data["first"])
+    last = datetime.fromisoformat(data["last"])
+    count = int(data["count"])
+    at_least = bool(data.get("at_least"))
+    if (reason := data["reason"]) not in ("conditions", "running"):
+        raise ValueError(reason)
+    trigger = data.get("trigger")
+    entity_id = data.get("trigger_entity_id")
+    return {
+        "id": event_id,
+        "start": first,
+        "end": last if last > first else None,
+        "source": str(data["entity_id"]),
+        "name": data.get("name"),
+        "status": "skipped",
+        "cause": {
+            "kind": _clock(trigger) or ("state" if entity_id else "unknown"),
+            "entity_id": entity_id,
+            "event_id": None,
+            "description": trigger,
+        },
+        "effects": [],
+        "repeat": {"count": count, "every_s": None, "at_least": at_least}
+        if count > 1 or at_least
+        else None,
+        "reason": {
+            "skip": reason,
+            "conditions": [
+                {"kind": str(item["kind"]), "entities": [*map(str, item["entities"])]}
+                for item in data.get("conditions", [])
+            ],
+        },
+    }
+
+
+def _clock(trigger: str | None) -> Literal["time", "sun"] | None:
+    """Rozpoznaj wyzwalacz zegara lub słońca po opisie, który nadaje mu HA."""
+    if trigger and trigger.startswith("time"):
+        return "time"
+    if trigger and trigger.startswith("sun"):
+        return "sun"
+    return None
+
+
 def read_day(
     hass: HomeAssistant,
     start: datetime,
@@ -169,6 +241,7 @@ def read_day(
             )
             if split_entity_id(entity_id)[0] in domains
         ]
+        skipped = _skipped(session, since, until)
         rows = _event_rows(
             session,
             RUN_EVENTS,
@@ -199,15 +272,16 @@ def read_day(
                 - contexts
                 - earlier.keys()
             )
-    return build_events(rows, earlier, targets)
+    return build_events(rows, earlier, targets, skipped)
 
 
 def build_events(
     rows: list[Row],
     earlier: dict[bytes, Row],
     targets: Mapping[str, Sequence[Target]],
+    skipped: Sequence[TimelineEvent] = (),
 ) -> list[TimelineEvent]:
-    """Złóż wpisy w zdarzenia osi.
+    """Złóż wpisy w zdarzenia osi i dołącz pominięte uruchomienia.
 
     `earlier` to wpisy spoza okna, po context_id. Funkcja czysta.
     """
@@ -264,10 +338,8 @@ def build_events(
         elif before is not None and before.kind == "state":
             cause["kind"] = "state"
             cause["entity_id"] = before.entity_id
-        elif first.trigger and first.trigger.startswith("time"):
-            cause["kind"] = "time"
-        elif first.trigger and first.trigger.startswith("sun"):
-            cause["kind"] = "sun"
+        elif kind := _clock(first.trigger):
+            cause["kind"] = kind
         return cause
 
     utc = dt_util.utc_from_timestamp
@@ -301,7 +373,9 @@ def build_events(
             }
         )
     events.sort(key=lambda event: event["start"])
-    return _collapse(_link_probable(events, targets))
+    events = [*_link_probable(events, targets), *skipped]
+    events.sort(key=lambda event: event["start"])
+    return _collapse(events)
 
 
 def _link_probable(
@@ -351,21 +425,39 @@ def _link_probable(
 
 
 def _collapse(events: list[TimelineEvent]) -> list[TimelineEvent]:
-    """Zwiń serie uruchomień jednego źródła, które niczego nie zmieniły."""
+    """Zwiń serie jednego źródła, które niczego nie zmieniły.
+
+    Seria to kolejne uruchomienia z tej samej przyczyny albo kolejne pominięcia
+    z tego samego powodu. Migający czujnik daje wtedy jeden wpis, a nie setki.
+    """
     result: list[TimelineEvent] = []
     replaced: dict[str, str] = {}
     series: dict[str, list[TimelineEvent]] = {}
+
+    def kind(event: TimelineEvent) -> tuple[Any, ...]:
+        cause = event["cause"]
+        return event["status"], cause["kind"], cause["entity_id"], event["reason"]
 
     def close(source: str) -> None:
         run = series.pop(source, [])
         if len(run) < MIN_REPEAT:
             result.extend(run)
             return
+        # Wpis pominięcia sam bywa serią z jednego odczytu traces.
+        counts = [event["repeat"] or {"count": 1} for event in run]
         result.append(
             {
                 **run[0],
-                "end": run[-1]["start"],
-                "repeat": {"count": len(run), "every_s": None},
+                "end": run[-1]["end"] or run[-1]["start"],
+                "repeat": {
+                    "count": sum(item["count"] or 1 for item in counts),
+                    "every_s": None,
+                    **(
+                        {"at_least": True}
+                        if any(item.get("at_least") for item in counts)
+                        else {}
+                    ),
+                },
             }
         )
         replaced.update({event["id"]: run[0]["id"] for event in run[1:]})
@@ -377,12 +469,8 @@ def _collapse(events: list[TimelineEvent]) -> list[TimelineEvent]:
                 close(source)
             result.append(event)
             continue
-        cause = event["cause"]
         run = series.get(source)
-        if run and (run[0]["cause"]["kind"], run[0]["cause"]["entity_id"]) != (
-            cause["kind"],
-            cause["entity_id"],
-        ):
+        if run and kind(run[0]) != kind(event):
             close(source)
         series.setdefault(source, []).append(event)
     for source in list(series):

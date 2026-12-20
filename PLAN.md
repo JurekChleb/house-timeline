@@ -1,6 +1,6 @@
 # House Timeline – plan wdrożenia
 
-Stan na 2026-12-20. Etap 0 wykonany. Etapy 1 i 2 napisane i sprawdzone na danych przykładowych, czekają na odbiór na danych właściciela.
+Stan na 2026-12-20. Etap 0 wykonany. Etapy 1, 2 i 3 napisane i sprawdzone na danych przykładowych, czekają na odbiór na danych właściciela.
 
 **Skąd fakty.** Kod HA core czytany w wersji **2026.12.2** (linki niżej prowadzą do tego tagu). Zachowania oznaczone
 „🧪” dodatkowo uruchomiono w izolowanym środowisku testowym na HA **2026.10.4**, bo to najnowsza wersja obsługiwana
@@ -63,12 +63,13 @@ Jedno repozytorium i jedna instalacja HACS. Kartę serwuje integracja, więc nie
 
 ```
 custom_components/house_timeline/
-  __init__.py      start, migawka dnia, rejestracja karty
+  __init__.py      start, odczyt pominięć co 60 s, rejestracja karty
   config_flow.py   ustawienia w UI
   model.py         model zdarzenia na osi, wspólny dla historii i prognozy
   sources.py       JEDYNE miejsce czytania wnętrza HA: konfiguracje, traces
   forecast.py      silnik prognozy: czyste funkcje, bez hass
   history.py       zapytania do recordera i składanie łańcuchów
+  snapshot.py      migawka prognozy dnia i porównanie planu z wykonaniem
   calendar.py      encja calendar.house_timeline
   websocket.py     jedna komenda API dla karty
   brand/, translations/ (pl, en), manifest.json
@@ -98,12 +99,20 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
   odpadł jako bardziej złożony i mniej dokładny.
 - **Historia** czyta recorder wyłącznie na żądanie, dla jednego dnia i encji z białej listy. Zapytania korzystają z indeksów
   (encja + czas, typ zdarzenia + czas). Początek przebiegu i jego przyczynę sprzed północy znajdujemy po `context_id`, bez poszerzania okna.
-- **Pominięcia:** co 60 s odczyt traces z pamięci (bez dysku i bazy). Nowe pominięcia tej samej automatyzacji z tym samym powodem
-  łączymy w jedno zdarzenie z licznikiem. Przy 5 traces licznik jest dolnym ograniczeniem i karta pokazuje wtedy „co najmniej 5”.
+- **Pominięcia:** co 60 s odczyt traces z pamięci (bez dysku i bazy), dla automatyzacji i skryptów. Bierzemy przebiegi zakończone
+  jako `failed_conditions`, `failed_single` i `failed_max_runs` 🧪, które zaczęły się od poprzedniego odczytu. Pominięcia tego samego
+  źródła z tym samym powodem łączymy w jedno zdarzenie `house_timeline_skipped` z licznikiem. Gdy kubełek traces jest pełen nowych
+  wpisów (domyślnie 5), starsze mogły z niego wypaść: licznik jest wtedy dolnym ograniczeniem i karta pisze „co najmniej”.
+  Zdarzenie niesie tylko: encję, nazwę, powód, licznik, czas pierwszego i ostatniego pominięcia, opis i encję wyzwalacza oraz rodzaj
+  i encje warunku, który zatrzymał uruchomienie. HA sprawdza warunki po kolei i kończy na pierwszym niespełnionym 🧪, więc to
+  dokładnie ten warunek. Treści warunków, szablonów i zmiennych w zdarzeniu nie ma.
+  Traces wczytane z dysku po restarcie pomijamy (pochodzą sprzed startu integracji), więc nic nie trafia na oś dwa razy.
+  Pominięcia z ostatniej minuty przed zatrzymaniem HA przepadają. Kubełka „wyzwalacz sprawdzony, nie zadziałał” nie czytamy.
 - **Migawka:** tuż po północy prognoza bieżącego dnia trafia do `helpers.storage.Store` i jest trzymana 14 dni. Bez niej porównanie
   „plan vs wykonanie” liczyłoby przeszłość z dzisiejszej konfiguracji i dawałoby fałszywe wyniki po każdej edycji.
   Gdy HA nie działał o północy albo integracja jest nowa, migawka powstaje po starcie i obejmuje dzień od tej chwili (pole `from`).
   Zapisanego dnia nie nadpisujemy. Plik znika razem z integracją.
+- **Plan vs wykonanie:** przy odczycie dnia zdarzenia z migawki są dopasowywane do faktów z recordera (reguła w pkt 2.4.6).
 
 ### 2.3 Model zdarzenia na osi
 
@@ -114,12 +123,12 @@ traces (pamięć HA) ─ co 60 s ─ zdarzenie house_timeline_skipped ─ record
 | `end` | datetime / brak | np. blok harmonogramu |
 | `source` | str | encja źródłowa: automatyzacja, skrypt, schedule, timer, kalendarz |
 | `name` | str | nazwa przyjazna |
-| `status` | enum | `executed`, `planned`, `conditional`; `skipped` dojdzie w etapie 3 |
+| `status` | enum | `executed`, `skipped` (wyzwalacz zadziałał, uruchomienia nie było), `missed` (było w planie dnia, nie ma śladu), `planned`, `conditional` |
 | `conflict` | lista `id` | z czym koliduje, pusta = brak (etap 4) |
 | `cause` | obiekt | `kind`: `user` / `automation` / `time` / `sun` / `state` / `unknown`, oraz `entity_id`, `event_id` rodzica i `description` (opis wyzwalacza z HA) |
 | `effects` | lista | `{entity_id, state, at, link}`, gdzie `link` = `certain` / `probable`. W historii `probable` to powiązanie z pkt 2.4.3, w prognozie skutek zależny od przebiegu akcji. W prognozie `state` i `at` bywają puste |
-| `reason` | obiekt / brak | `{conditions: [{kind, entities}]}`: warunki, których nie da się ocenić. Powód pominięcia dojdzie w etapie 3 |
-| `repeat` | obiekt / brak | `{count, every_s}` dla serii zwiniętej w jeden wpis. `count` jest puste dla serii gęstszej niż co minutę |
+| `reason` | obiekt / brak | `{conditions: [{kind, entities}]}`: warunki, których nie da się ocenić. Przy `skipped` dochodzi `skip`: `conditions` (warunek niespełniony) albo `running` (poprzednie uruchomienie trwało, limit trybu), a `conditions` to warunek, który zatrzymał uruchomienie |
+| `repeat` | obiekt / brak | `{count, every_s}` dla serii zwiniętej w jeden wpis. `count` jest puste dla serii gęstszej niż co minutę. `at_least` przy pominięciach: licznik jest dolnym ograniczeniem |
 
 **Dlaczego konflikt nie jest statusem (K5):** konflikt może dotyczyć zdarzenia zaplanowanego i warunkowego. Jako status zasłoniłby
 informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
@@ -137,6 +146,15 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
    W historii zwijamy tylko serie co najmniej 3 uruchomień, które niczego nie zmieniły.
 4. Filtr szumu: domeny `light, switch, cover, climate, fan, lock, media_player, vacuum, valve, humidifier, input_*, timer,
    alarm_control_panel, scene`, do zmiany w ustawieniach. Encje wykluczone z recordera nie pojawią się wcale.
+5. **Pominięcia** czytamy ze zdarzeń `house_timeline_skipped` w recorderze. Trafiają na dzień, w którym nastąpiły, także gdy odczyt
+   traces wypadł już po północy. Zwijamy je tak jak uruchomienia bez skutków: co najmniej 3 kolejne pominięcia jednego źródła
+   z tym samym powodem i wyzwalaczem to jeden wpis z sumą liczników. Uruchomienie albo inny powód przerywa serię.
+   Migający czujnik daje więc jeden wpis, a nie setki.
+6. **Plan vs wykonanie:** zaplanowane wystąpienie z migawki jest wykonane, jeśli to samo źródło uruchomiło się najwyżej 60 s od
+   zaplanowanej chwili, a pominięte, jeśli w tym oknie jest pominięcie. Jeden fakt tłumaczy jedno wystąpienie. Pominięcie
+   z licznikiem „co najmniej” tłumaczy dowolnie wiele. Seria liczy tyle wystąpień, ile miało nastąpić do tej chwili, a seria gęstsza
+   niż co minutę jedno. Wystąpienie bez żadnego śladu dostaje status `missed`. Ostatnich 2 minut nie rozliczamy, bo pominięcie
+   trafia do recordera dopiero przy następnym odczycie traces. Próg 60 s jest **[Z]**, zgodny z kryterium odbioru etapu 2.
 
 ### 2.5 Reguły prognozy
 
@@ -165,6 +183,8 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
   a druga działa dalej.
 - Odpowiedź nigdy nie zawiera: danych akcji, treści szablonów, zmiennych, surowej konfiguracji, nazw użytkowników.
 - Encje bez prawa odczytu dla danego użytkownika są usuwane z odpowiedzi, także z listy niepewnych warunków.
+- Pole `plan` to podsumowanie „plan vs wykonanie” dla dni, które mają migawkę: `{since, planned, executed, skipped, missed}`.
+  Liczy się z tego, co użytkownik ma prawo widzieć, bo same liczby też zdradzają, co działa w domu.
 - W encji kalendarza zdarzenia warunkowe mają tytuł zaczynający się od „Warunkowo:” („Conditional:” poza językiem polskim),
   bo natywna karta nie zna naszych statusów. Kalendarz pokazuje samą nazwę automatyzacji, od „teraz” do końca horyzontu.
   Serie gęstsze niż co godzinę do niego nie trafiają. Własny kalendarz będzie wykluczony ze źródeł prognozy (etap 5).
@@ -206,7 +226,7 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
 | `sun` i `sun.is_up`, `is_set`, `is_night` | pewna ✅ etap 2 |
 | `schedule.is_on` / `is_off`, `state` na `schedule.*`, bez `for` | pewna, od etapu 5. Do tego czasu nieznana |
 | `state` na czujniku workday | pewna, przez `workday.check_date`, od etapu 5. Do tego czasu nieznana |
-| `state`, `numeric_state`, `template`, `zone`, `device`, `trigger`, cokolwiek z `for`, nieznane typy | nieznana → `conditional`, z listą warunków i ich encji. Podpowiedź „teraz spełniony / niespełniony” dojdzie w etapie 3 |
+| `state`, `numeric_state`, `template`, `zone`, `device`, `trigger`, cokolwiek z `for`, nieznane typy | nieznana → `conditional`, z listą warunków i ich encji. Podpowiedzi „teraz spełniony / niespełniony” nie będzie (pkt 8) |
 | warunek wyłączony (`enabled: false`) | pomijany, jak w HA. Włączenie z szablonu: nieznana |
 | `and` / `or` / `not` | logika trójwartościowa z powyższych |
 
@@ -252,18 +272,30 @@ Nie obejmuje Twoich przeglądów ani obserwacji na żywym HA, a to one wyznaczą
   warunkowe i podają warunek. Wartości z danych akcji nie ma w odpowiedzi. Odpowiedź API w 7 ms. Kalendarz zwraca wpisy kontu bez admina,
   migawka dnia zapisała się po starcie. Karta sprawdzona na zrzutach: szerokość iPada i iPhone'a, motyw jasny i ciemny, widok jutra.
 - **Odstępstwa od pierwotnego planu:** prognoza na żądanie zamiast koordynatora (pkt 2.2). Warunki `schedule.*` i workday przechodzą do etapu 5
-  razem ze swoimi źródłami, a do tego czasu dają `conditional`. Podpowiedź „teraz spełniony / niespełniony” przechodzi do etapu 3,
+  razem ze swoimi źródłami, a do tego czasu dają `conditional`. Podpowiedź „teraz spełniony / niespełniony” przechodzi do etapu 3 (tam odpadła, pkt 8),
   lista automatyzacji nieprzewidywalnych do etapu 4.
 - **Zostało do odbioru:** 7 dni migawek na Twoim HA i porównanie ich z uruchomieniami. Porównanie zrobi etap 3 (plan vs wykonanie),
   więc odbiór obu etapów wypada razem.
 
-### Etap 3 – pominięcia i plan vs wykonanie (ok. 10 min)
+### Etap 3 – pominięcia i plan vs wykonanie (napisany 2026-12-20, odbiór na danych właściciela otwarty)
 - **Zależności:** etapy 1 i 2.
 - **Kroki:** odczyt traces, zdarzenie `house_timeline_skipped`, dopasowanie migawki do faktów.
 - **Odbiór:** wywołane testowo niespełnienie warunku i „already running” pojawiają się na osi z powodem w ciągu 2 minut
   i nadal tam są po restarcie HA.
+- **Wynik w testach** (HA 2026.10.4): odczyt pominięć z prawdziwych traces (niespełniony warunek w grupie `or`, „already running”,
+  7 pominięć przy 5 traces, automatyzacja bez `id`), droga przez zdarzenie i recorder do API na koncie bez admina, ukrywanie encji
+  bez prawa odczytu, pominięcie tuż przed północą, zepsute zdarzenie o naszej nazwie, awaria odczytu traces, 9 przypadków dopasowania
+  planu do faktów. Testy wykrywają celowo zepsutą logikę (okno czasu, warunki zagnieżdżone, próg 60 s, podwójne dopasowanie, filtr uprawnień).
+- **Wynik na danych przykładowych** (HA 2026.12.2 uruchomiony lokalnie, 9 automatyzacji, konto bez admina): „already running”
+  i niespełniony warunek były na osi 60 s po wywołaniu, razem z warunkiem, który zatrzymał uruchomienie. 15 pominięć automatyzacji
+  wyzwalanej co 5 s zwinęło się w jeden wpis „co najmniej 15 razy”. Po dwóch restartach HA wpisy zostały. Plan z migawki: 4 zaplanowane,
+  1 wykonane, 2 pominięte, 1 bez śladu (automatyzacja wyłączona po zapisaniu planu). Wartości z danych akcji nie ma w odpowiedzi,
+  odpowiedź API w 7 ms. Karta sprawdzona na zrzutach: szerokość iPada i iPhone'a, motyw jasny i ciemny, instrukcja po angielsku.
+- **Odstępstwa od pierwotnego planu:** podpowiedź „teraz spełniony / niespełniony” przy zdarzeniach warunkowych odpadła (pkt 8).
+  Pominięć automatyzacji bez planu czasowego nie ukrywamy, bo po zwinięciu serii (pkt 2.4.5) nie zalewają osi.
+- **Zostało do odbioru:** to samo na Twoim HA, razem z 7-dniowym odbiorem etapu 2.
 
-Warto wdrożyć go zaraz po etapie 2: pominięcia zbierają się tylko od chwili wdrożenia, wstecz się ich nie odtworzy.
+Pominięcia zbierają się tylko od chwili wdrożenia, wstecz się ich nie odtworzy.
 
 ### Etap 4 – widok per urządzenie i konflikty (ok. 15 min)
 - **Zależności:** etapy 1 i 2.
@@ -290,7 +322,7 @@ Etapy 1 i 2 można prowadzić równolegle w osobnych gałęziach, jeśli najpier
 2. **Test zgodności z HA:** te same wyzwalacze uruchamiamy w prawdziwym HA z przesuwanym zegarem na 7 dni i porównujemy listę
    uruchomień z prognozą. To główny dowód pierwszego kryterium odbioru, bo nie opiera się na naszym rozumieniu reguł.
    Jest w `tests/test_forecast_matches_ha.py`.
-3. **Testy styku z HA:** context, `raw_config`, traces, kolumny recordera, uprawnienia. Uruchamiane w CI na najstarszej i najnowszej
+3. **Testy styku z HA:** context, `raw_config`, traces (także odczyt pominięć w `tests/test_skipped.py`), kolumny recordera, uprawnienia. Uruchamiane w CI na najstarszej i najnowszej
    obsługiwanej wersji. Po nowej wersji HA to one pierwsze pokażą, co się zepsuło.
 4. **Bezpieczeństwo:** konto bez admina, automatyzacja z kodem alarmu w danych akcji, sprawdzenie, że kodu nie ma nigdzie w odpowiedzi.
 5. **Instancja testowa HA:** Docker z kopią Twojej konfiguracji automatyzacji, bez dostępu do prawdziwych urządzeń.
@@ -305,7 +337,7 @@ przy podnoszeniu wersji pakietu testowego trzeba podnieść obie.
 | Punkt styku | Kruchość | Co może się stać | Ograniczenie |
 |---|---|---|---|
 | Tabele recordera (`db_schema`) | **wysoka** | zmiana schematu psuje historię | jeden moduł, tylko odczyt, test w CI. Przy błędzie karta pokazuje „historia niedostępna”, a prognoza działa dalej |
-| `hass.data["trace"]` | **wysoka** | struktura zmieniła się już w 2026.8 | obsługujemy tylko układ od 2026.8 (minimum to 2026.10), przy błędzie znikają tylko powody pominięć |
+| `hass.data["trace"]` i układ trace (`condition/N`, wynik warunku) | **wysoka** | struktura zmieniła się już w 2026.8 | obsługujemy tylko układ od 2026.8 (minimum to 2026.10). Kod traces w 2026.12.2 i 2026.10.4 jest taki sam **[F]**. Przy błędzie odczyt wyłącza się z jednym wpisem w logu, znikają tylko nowe pominięcia, reszta osi działa |
 | `hass.data["automation"]`, `raw_config` i walidatory `async_validate_config_item` | średnia | zmiana nazwy zatrzymuje prognozę | `raw_config` niezmienne od co najmniej 2024.1, jeden moduł, test w CI. Przy błędzie karta pokazuje „prognoza niedostępna”, a historia działa dalej. Zgłoszenie w „Naprawach” HA: etap 6 |
 | Nowe wyzwalacze w HA | niska | brak w prognozie | nieznany = nieprzewidywalny, nigdy fałszywa pewność |
 | `add_extra_js_url` | niska | karta się nie ładuje | ręczne dodanie zasobu, opis w README |
@@ -313,9 +345,10 @@ przy podnoszeniu wersji pakietu testowego trzeba podnieść obie.
 Ryzyka funkcjonalne:
 1. **Urządzenia przez inne systemy (np. Homey, chmury)** mogą raportować stan bez contextu **[Z]**. Część zmian będzie „prawdopodobna” albo
    „nieznana”. To ograniczenie HA. Skalę zmierzymy w etapie 1 na Twoich danych.
-2. **Czujniki, które migają,** mogą zalać oś pominięciami. Stąd łączenie w jeden wpis z licznikiem i domyślnie ukryte pominięcia automatyzacji
-   bez planu czasowego.
-3. **Restart HA** przerywa działające `delay`, więc plan może się nie wykonać mimo poprawnej prognozy. Porównanie pokaże „brak wykonania”.
+2. **Czujniki, które migają,** mogą zalać oś pominięciami. Stąd łączenie w jeden wpis z licznikiem przy odczycie traces i zwijanie
+   kolejnych pominięć na osi (pkt 2.4.5). W recorderze zostaje najwyżej jedno małe zdarzenie na minutę dla takiej automatyzacji.
+3. **Restart HA** przerywa działające `delay`, więc plan może się nie wykonać mimo poprawnej prognozy. Wystąpienia z czasu, gdy HA
+   nie działał, porównanie pokaże jako „brak śladu uruchomienia”.
 4. **Krótka retencja recordera** skraca przeszłość. Nie tworzymy własnej kopii bazy.
 
 ## 7. Decyzje i otwarte pytania
@@ -341,6 +374,11 @@ Otwarte, nie blokują etapu 0:
 - Próg wysokości słońca w prognozie (`sun.elevation_crossed_threshold`).
 - Renderowanie szablonów w `time: at`.
 - Własny wpis w natywnym widoku Aktywność dla pominiętych uruchomień.
+- Podpowiedź „warunek teraz spełniony / niespełniony” przy zdarzeniach warunkowych. Wymagałaby budowania warunków funkcjami HA,
+  a ten fragment HA został przebudowany między 2026.10 a 2026.12 (z pliku na pakiet [`helpers/condition/`][cond-pkg]) i nowe warunki
+  encji przy każdym utworzeniu podpinają nasłuch stanów i pytają recorder **[F]**. Koszt i kruchość są za duże jak na podpowiedź.
+  Dokładny powód widać po fakcie w pominięciu.
+- Ustawienie ukrywające pominięcia wybranych automatyzacji, jeśli na Twoich danych okaże się ich za dużo.
 - Błędy wykonania z traces jako osobne oznaczenie na osi.
 - Harmonogramy z scheduler-component, jeśli kiedyś się pojawią (ustalenia: pkt 1, wiersze 5 i 5b).
 - Wykluczone zgodnie ze zleceniem: edycja harmonogramów z karty, Homey, powiadomienia, LLM.
@@ -364,12 +402,16 @@ Otwarte, nie blokują etapu 0:
 | Walidator na `raw_config` bez kopii | zmienia w nim `trigger` na `triggers` i `action` na `actions` |
 | 19 automatyzacji `time` / `sun`, 7 dni, trzy tygodnie (dwa ze zmianą czasu) | uruchomienia zgodne z prognozą co do sekundy |
 | Wyzwalacz „o zachodzie” z warunkiem „przed zachodem” | nie uruchamia się nigdy; z warunkiem „po zachodzie” zawsze |
+| Trzy warunki, pierwszy spełniony, drugi (grupa `or`) nie | trace ma wynik `false` tylko w `condition/1`; trzeci warunek nie jest sprawdzany |
+| Wyzwalacz stanu z niespełnionym warunkiem | trace podaje encję wyzwalacza w `trigger.entity_id` |
+| 7 pominięć w jednej minucie | odczyt widzi 5 ostatnich traces, licznik oznaczony jako dolne ograniczenie |
 
 Od etapu 0 scenariusze pilnuje `tests/test_ha_contract.py`, dodatkowo także utraty contextu po 5 s.
 
 Nie uruchomiono: zachowania scheduler-component i blueprintów. Te wiersze opierają się na lekturze kodu.
 
 [lb-ws]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L453-L464
+[cond-pkg]: https://github.com/home-assistant/core/tree/2026.12.2/homeassistant/helpers/condition
 [lb-adm]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/websocket_api.py#L523-L536
 [lb-row]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/logbook/processor.py#L382-L391
 [lazy]: https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/recorder/models/state.py#L60

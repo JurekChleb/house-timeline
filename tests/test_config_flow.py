@@ -46,7 +46,7 @@ async def test_card_is_served_and_loaded_by_the_frontend(
     assert card.status == 200
     assert 'customElements.define("house-timeline-card"' in await card.text()
 
-    assert f"{CARD_URL}?v=0.2.0" in hass.data[DATA_EXTRA_MODULE_URL].urls
+    assert f"{CARD_URL}?v=0.3.0" in hass.data[DATA_EXTRA_MODULE_URL].urls
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
