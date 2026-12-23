@@ -214,7 +214,13 @@ informację, czy zdarzenie jest pewne, a to najważniejsze kryterium odbioru.
   a dołączanie własnej kopii dla jednej karty nie jest potrzebne.
 - Rejestracja: `async_register_static_paths` i `frontend.add_extra_js_url`, czyli funkcja opisana w kodzie HA jako przeznaczona dla
   integracji **[F]**. Adres zawiera wersję, żeby iPad nie trzymał starego pliku.
-- Układ pod iPada i iPhone'a: duża oś i czcionka, kolory z motywu HA (jasny/ciemny), przycisk „Instrukcja”, polski i angielski.
+- Układ pod iPada i iPhone'a: duża oś i czcionka, kolory tła, tekstu i przycisków z motywu HA (jasny/ciemny), przycisk „Instrukcja”, polski i angielski.
+- Kolor znacznika oznacza status: wykonane (niebieski), zaplanowane (turkusowa ramka), warunkowe (fioletowa ramka przerywana),
+  pominięte (żółty, przekreślony), bez śladu (czerwony, przekreślony), ręcznie (zielony), bez znanej przyczyny (szary). Nad osią jest
+  legenda z kolorami, które występują w wybranym dniu. Te kolory są stałe, w wariancie jasnym i ciemnym (`hass.themes.darkMode`), a nie
+  z motywu: motyw domyślny daje „ręcznie” i „pominięte” prawie ten sam pomarańczowy. Każda para znaczników o tym samym kształcie
+  przechodzi progi rozróżnialności także przy daltonizmie; pary o różnym kształcie (np. niebieski pełny i fioletowa ramka przerywana)
+  rozróżnia kształt, bo sześciu barw nie da się dobrać tak, żeby każda para przechodziła samym kolorem.
 - Dla dnia dzisiejszego karta odświeża się co 60 s i po powrocie do widoku.
 - Dwa widoki: „Automatyzacje” (wiersz na źródło) i „Urządzenia” (wiersz na encję, paski włączenia). Widok startowy ustawia
   opcja karty `view: devices`. Konflikt to czerwona kropka przy zdarzeniu i przy pasku urządzenia. Pod osią jest lista

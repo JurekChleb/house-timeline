@@ -30,10 +30,14 @@ const TEXT = {
     failed: "Nie udało się wczytać osi czasu.",
     noHistory: "Historia jest niedostępna. Widać tylko prognozę.",
     noForecast: "Prognoza jest niedostępna. Widać tylko historię.",
+    ran: "wykonane",
     planned: "zaplanowane",
     conditional: "warunkowe",
     skipped: "pominięte",
     missed: "zaplanowane, brak śladu uruchomienia",
+    noRecord: "bez śladu",
+    willBeOn: "będzie włączone",
+    now: "teraz",
     dependsOn: "zależy od",
     dependedOn: "zależało od",
     skip: {
@@ -80,8 +84,9 @@ const TEXT = {
     helpText: [
       "Każdy wiersz to jedna automatyzacja lub skrypt. Znaczniki na osi pokazują, kiedy się uruchamiały. Liczba obok nazwy to liczba uruchomień w tym dniu.",
       "Czerwona linia to „teraz”. Na lewo od niej jest to, co się wydarzyło, na prawo prognoza na podstawie godzin i pozycji słońca. Liczba z plusem to uruchomienia, które dopiero nastąpią.",
-      "Pusty znacznik w ramce to uruchomienie zaplanowane. Ramka przerywana to uruchomienie warunkowe: zależy od stanu, którego nie da się przewidzieć, więc może się nie wydarzyć.",
-      "Przekreślony znacznik to uruchomienie, które się nie odbyło, a liczba z krzyżykiem mówi, ile ich było. Pomarańczowy znaczy „pominięte”: wyzwalacz zadziałał, ale warunek nie był spełniony albo poprzednie uruchomienie jeszcze trwało. Powody pominięć zbierają się od instalacji integracji i tylko dla automatyzacji, które mają id.",
+      "Kolor znacznika mówi, co się stało z uruchomieniem. Legenda nad osią objaśnia kolory, które występują w wybranym dniu.",
+      "Znacznik w turkusowej ramce to uruchomienie zaplanowane. Fioletowa ramka przerywana to uruchomienie warunkowe: zależy od stanu, którego nie da się przewidzieć, więc może się nie wydarzyć.",
+      "Przekreślony znacznik to uruchomienie, które się nie odbyło, a liczba z krzyżykiem mówi, ile ich było. Żółty znaczy „pominięte”: wyzwalacz zadziałał, ale warunek nie był spełniony albo poprzednie uruchomienie jeszcze trwało. Powody pominięć zbierają się od instalacji integracji i tylko dla automatyzacji, które mają id.",
       "Czerwony przekreślony znacznik znaczy „brak śladu uruchomienia”: było w planie zapisanym o północy, a Home Assistant nie zapisał ani uruchomienia, ani pominięcia. Zwykle Home Assistant wtedy nie działał, automatyzacja była wyłączona lub zmieniona w ciągu dnia albo nie ma id.",
       "Wiersz „Plan do tej chwili” porównuje plan z północy z tym, co się wydarzyło. Uruchomienie liczy się jako wykonanie planu, jeśli nastąpiło najwyżej minutę od zaplanowanej chwili.",
       "Automatyzacje wyzwalane zmianą stanu, a nie zegarem, nie mają prognozy. Pojawiają się na osi dopiero po uruchomieniu.",
@@ -124,10 +129,14 @@ const TEXT = {
     failed: "Could not load the timeline.",
     noHistory: "History is not available. Only the forecast is shown.",
     noForecast: "The forecast is not available. Only the history is shown.",
+    ran: "ran",
     planned: "planned",
     conditional: "conditional",
     skipped: "skipped",
     missed: "planned, no run recorded",
+    noRecord: "no record",
+    willBeOn: "will be on",
+    now: "now",
     dependsOn: "depends on",
     dependedOn: "depended on",
     skip: {
@@ -174,8 +183,9 @@ const TEXT = {
     helpText: [
       "Each row is one automation or script. Marks on the axis show when it ran. The number next to the name is the number of runs that day.",
       "The red line is “now”. To its left is what happened, to its right the forecast based on clock times and the position of the sun. A number with a plus is the runs still to come.",
-      "An empty framed mark is a planned run. A dashed frame is a conditional run: it depends on a state that cannot be predicted, so it may not happen.",
-      "A crossed-out mark is a run that did not happen, and the number with a cross says how many there were. Orange means “skipped”: the trigger fired, but a condition was not met or the previous run was still in progress. Skip reasons are collected from the moment the integration is installed, and only for automations that have an id.",
+      "The colour of a mark says what happened to the run. The legend above the axis explains the colours that appear on the selected day.",
+      "A mark in a teal frame is a planned run. A dashed violet frame is a conditional run: it depends on a state that cannot be predicted, so it may not happen.",
+      "A crossed-out mark is a run that did not happen, and the number with a cross says how many there were. Yellow means “skipped”: the trigger fired, but a condition was not met or the previous run was still in progress. Skip reasons are collected from the moment the integration is installed, and only for automations that have an id.",
       "A red crossed-out mark means “no run recorded”: it was in the plan saved at midnight, but Home Assistant recorded neither a run nor a skip. Usually Home Assistant was not running, the automation was disabled or changed during the day, or it has no id.",
       "The “Plan so far” line compares the midnight plan with what happened. A run fulfils the plan if it started within a minute of the planned time.",
       "Automations triggered by a state change, not by the clock, have no forecast. They appear on the axis only after they run.",
@@ -196,7 +206,11 @@ const HORIZON_DAYS = 14;
 
 const STYLE = `
   :host { display: block; }
-  .wrap { container-type: inline-size; padding: 12px 16px 16px; font-size: 16px; color: var(--primary-text-color); }
+  /* Kolory statusów są stałe, nie z motywu: zestaw sprawdzony na rozróżnialność osobno dla jasnego i ciemnego tła. */
+  .wrap { container-type: inline-size; padding: 12px 16px 16px; font-size: 16px; color: var(--primary-text-color);
+    --c-executed: #257de0; --c-planned: #00b894; --c-conditional: #6a4ce2; --c-skipped: #fbb315; --c-missed: #dc3c3d;
+    --c-user: #008a17; --c-unknown: #666666; }
+  .wrap.dark { --c-executed: #338ced; --c-planned: #00a888; --c-conditional: #9887ef; --c-user: #0aac23; --c-unknown: #9c9c9c; }
   button { font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; cursor: pointer; text-align: left; }
   button:disabled { opacity: 0.35; cursor: default; }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -225,16 +239,18 @@ const STYLE = `
   .count { text-align: right; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .track { position: relative; height: 28px; overflow: hidden; border-radius: 6px; background-color: var(--secondary-background-color);
     background-image: repeating-linear-gradient(to right, var(--divider-color) 0 1px, transparent 1px calc(300% / var(--hours))); }
-  .mark { position: absolute; top: 5px; bottom: 5px; min-width: 5px; border-radius: 3px; background: var(--mark, var(--primary-color)); }
-  .mark.rep { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 3px, transparent 3px 6px); }
-  .mark.planned, .mark.conditional { box-sizing: border-box; min-width: 9px; border: 2px solid var(--mark, var(--primary-color)); background: none; }
-  .mark.conditional { border-style: dashed; }
-  .mark.skipped, .mark.missed { box-sizing: border-box; min-width: 11px; border: 2px solid var(--miss); border-radius: 3px;
-    background: linear-gradient(to top right, transparent calc(50% - 1px), var(--miss) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)); }
-  .mark.skipped { --miss: var(--warning-color, #ffa600); }
-  .mark.missed { --miss: var(--error-color, #db4437); }
-  .mark.rep.skipped, .mark.rep.missed { background: repeating-linear-gradient(135deg, var(--miss) 0 1px, transparent 1px 6px); }
-  .mark.rep.planned, .mark.rep.conditional { background: repeating-linear-gradient(135deg, var(--mark, var(--primary-color)) 0 1px, transparent 1px 6px); }
+  .mark { position: absolute; top: 5px; bottom: 5px; min-width: 5px; border-radius: 3px; background: var(--mark, var(--c-executed)); }
+  .mark.rep { background: repeating-linear-gradient(135deg, var(--mark, var(--c-executed)) 0 3px, transparent 3px 6px); }
+  .mark.planned, .mark.conditional { box-sizing: border-box; min-width: 9px; border: 2px solid var(--mark); }
+  .mark.planned { --mark: var(--c-planned); background: color-mix(in srgb, var(--mark) 25%, transparent); }
+  .mark.conditional { --mark: var(--c-conditional); border-style: dashed; background: none; }
+  /* Żółty ma za mały kontrast na samą ramkę, dlatego to, co się nie odbyło, jest wypełnione. */
+  .mark.skipped, .mark.missed { min-width: 11px;
+    background: linear-gradient(to top right, transparent calc(50% - 1px), var(--ink) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), var(--mark); }
+  .mark.skipped { --mark: var(--c-skipped); --ink: #0b0b0b; }
+  .mark.missed { --mark: var(--c-missed); --ink: #fff; }
+  .mark.rep.skipped, .mark.rep.missed { background: repeating-linear-gradient(135deg, var(--ink) 0 1px, transparent 1px 6px), var(--mark); }
+  .mark.rep.planned, .mark.rep.conditional { background: repeating-linear-gradient(135deg, var(--mark) 0 1px, transparent 1px 6px); }
   .mark.open { border-right: 0; border-radius: 3px 0 0 3px; -webkit-mask-image: linear-gradient(to right, #000 55%, transparent); mask-image: linear-gradient(to right, #000 55%, transparent); }
   .mark.conflict::after, .clash { content: ""; position: absolute; top: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--error-color, #db4437); }
   .mark.conflict::after { top: -4px; right: -5px; }
@@ -244,8 +260,13 @@ const STYLE = `
   .any button { min-height: 44px; }
   .any p { margin: 4px 0 0; line-height: 1.45; }
   .any b { font-weight: 500; color: var(--primary-text-color); }
-  .lane.user { --mark: var(--accent-color); }
-  .lane.unknown { --mark: var(--secondary-text-color); }
+  .user { --mark: var(--c-user); }
+  .unknown { --mark: var(--c-unknown); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 10px; font-size: 0.85em; color: var(--secondary-text-color); text-transform: lowercase; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .legend .mark, .legend .clash { position: static; margin: 0; }
+  .legend .mark { box-sizing: border-box; width: 14px; height: 14px; }
+  .legend .tick { width: 2px; height: 14px; background: var(--error-color, #db4437); }
   .future { position: absolute; top: 0; bottom: 0; right: 0; background: var(--card-background-color); opacity: 0.6; }
   .now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--error-color, #db4437); }
   .list { list-style: none; margin: 0; padding: 2px 0 12px; }
@@ -449,6 +470,7 @@ class HouseTimelineCard extends HTMLElement {
       this._any,
       this._flash,
       this._lang(),
+      this._hass.themes?.darkMode,
     ]);
     if (signature !== this._signature) {
       this._signature = signature;
@@ -512,7 +534,8 @@ class HouseTimelineCard extends HTMLElement {
         warn +
         (plan?.planned ? `<p class="plan">${esc(t.plan(plan) + since)}</p>` : "") +
         (lanes.length
-          ? this._axis(start, hours) +
+          ? this._legend(lanes, devices) +
+            this._axis(start, hours) +
             lanes
               .map((lane) =>
                 devices ? this._device(lane, start, span) : this._lane(lane, start, span)
@@ -522,7 +545,8 @@ class HouseTimelineCard extends HTMLElement {
         (devices ? "" : this._anytime());
     }
 
-    return `<ha-card><div class="wrap" style="--hours:${hours}">
+    const dark = this._hass.themes?.darkMode ? " dark" : "";
+    return `<ha-card><div class="wrap${dark}" style="--hours:${hours}">
       <div class="head">
         <button class="arrow" data-nav="-1" aria-label="${esc(t.prev)}">‹</button>
         <div class="date">${esc(label)}${tag ? `<span>${esc(tag)}</span>` : ""}</div>
@@ -545,6 +569,41 @@ class HouseTimelineCard extends HTMLElement {
       }
       ${body}
     </div></ha-card>`;
+  }
+
+  /* Legenda wymienia tylko to, co widać w wybranym dniu. */
+  _legend(lanes, devices) {
+    const t = this._t();
+    const names = devices
+      ? { executed: t.on, planned: t.willBeOn, conditional: t.maybeOn }
+      : {
+          executed: t.ran,
+          planned: t.planned,
+          conditional: t.conditional,
+          skipped: t.skipped,
+          missed: t.noRecord,
+          user: t.manual,
+          unknown: t.unknown,
+        };
+    const seen = new Set();
+    for (const lane of lanes) {
+      for (const item of devices ? lane.intervals : lane.events) {
+        seen.add(item.status === "executed" && lane.kind ? lane.kind : item.status);
+      }
+    }
+    const clash = lanes.some((lane) =>
+      devices
+        ? this._clashes(lane.entity_id).length
+        : lane.events.some((ev) => ev.conflict?.length)
+    );
+    const keys = Object.keys(names)
+      .filter((key) => seen.has(key))
+      .map((key) => `<span><i class="mark ${key}"></i>${esc(names[key])}</span>`);
+    if (clash) keys.push(`<span><i class="clash"></i>${esc(t.conflict)}</span>`);
+    if (this._date === this._today()) {
+      keys.push(`<span><i class="tick"></i>${esc(t.now)}</span>`);
+    }
+    return `<div class="legend">${keys.join("")}</div>`;
   }
 
   /* Godziny liczymy od początku dnia w czasie bezwzględnym: dzień zmiany czasu

@@ -21,6 +21,9 @@ za nią to, co jest zaplanowane.
   niepewny.
 - **Konflikty:** dwie automatyzacje, które w krótkim odstępie nadają urządzeniu przeciwny
   stan, są oznaczone czerwoną kropką. Odstęp (domyślnie 10 minut) ustawisz w opcjach.
+- **Kolory i legenda:** kolor znacznika oznacza status (wykonane, zaplanowane, warunkowe,
+  pominięte, bez śladu, ręcznie, bez znanej przyczyny), a legenda nad osią objaśnia kolory
+  użyte w wybranym dniu. Motyw jasny i ciemny mają osobne odcienie.
 - **W przygotowaniu:** harmonogramy, kalendarze i timery. Zakres i etapy opisuje
   [PLAN.md](PLAN.md).
 
