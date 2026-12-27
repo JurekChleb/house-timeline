@@ -35,8 +35,8 @@ shared skills are not installed (cloud sessions, a fresh machine):
 - End every task with the report described in *Final report*.
 
 General coding behaviour beyond this is not restated here. It lives in two shared skills
-that Claude Code and Codex load automatically where they are installed (source of truth:
-`~/.agents/skills/`):
+(source of truth: `~/.agents/skills/`). Where they are installed, load them before writing,
+changing or reviewing code — `python-baseline` only for Python code:
 
 * `karpathy-guidelines` — how to behave while coding: state assumptions, keep it minimal,
   make surgical changes, define verifiable success criteria.
