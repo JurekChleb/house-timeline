@@ -95,6 +95,24 @@ uv run pytest -q
 - User-visible texts go to `translations/pl.json` and `translations/en.json` together.
 - A change of scope or of a verified fact updates `PLAN.md` in the same commit.
 
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repo's GitHub Issues (`JurekChleb/house-timeline`), managed with the `gh` CLI.
+See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage roles, each mapped to an identically-named label.
+See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context repo. `CONTEXT.md` and `docs/adr/` do not exist yet and that is fine — the
+skills create them lazily when a term or a decision actually gets resolved, and skip them
+silently until then. Do not create a second ADR location. See `docs/agents/domain.md`.
+
 ## Final report
 
 End every task with:
